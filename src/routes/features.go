@@ -18,8 +18,10 @@ type features_routes_typ struct{}
 
 var FeaturesRoute features_routes_typ
 
-// eventFeatures queries the union of all granted_features integers across all
-// products in the event's purchase cart, the package the event was upgraded to
+// eventFeatures queries the union of all granted_features integers across the add-ons
+// in the event's purchase cart, the event's current package (event_core_product_uid: the package
+// the event was upgraded to, else the first order's package; a free event upgraded to Classic no
+// longer keeps the free package's AddMoments ads feature 5)
 // (event_core_product_uid) and add-ons bought later for the event (event-addons.go, 27-event-addons.sql;
 // Has_feature ile ayni kural).
 func eventFeatures(eventUID string) (featureIDs []int, err error) {
@@ -28,7 +30,7 @@ func eventFeatures(eventUID string) (featureIDs []int, err error) {
 		FROM events e
 		INNER JOIN purchases pu ON e.purchase_uid = pu.uid
 		INNER JOIN cart_items ci ON pu.cart_uid = ci.cart_uid
-		INNER JOIN products p ON ci.product_uid = p.uid
+		INNER JOIN products p ON ci.product_uid = p.uid AND p.is_add_on
 		WHERE e.uid = ${event_uid}
 		  AND e.deleted_at IS NULL
 		UNION

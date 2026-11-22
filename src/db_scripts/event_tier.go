@@ -8,8 +8,10 @@ import (
 	"github.com/huandu/go-sqlbuilder"
 )
 
-// Has_feature returns true if any product in the event's purchase cart, or the
-// package the event was upgraded to (event_core_product_uid), has featureID in its
+// Has_feature returns true if an add-on in the event's purchase cart, the event's current
+// package (event_core_product_uid: upgrade target, else the first order's package; the first order's
+// package no longer counts after an upgrade, so a free event upgraded to Classic loses the free
+// package's AddMoments ads), or an add-on bought later for the event has featureID in its
 // granted_features array. Bir Classic etkinlik Premium'a gecince reklam alani acilir; sonradan
 // alinan ek urun (event-addons.go) da ozelligini acar.
 func Has_feature(eventUID string, featureID int) (has bool, err error) {
@@ -21,7 +23,7 @@ func Has_feature(eventUID string, featureID int) (has bool, err error) {
 		        EXISTS (SELECT 1
 		                  FROM purchases pu
 		                  JOIN cart_items ci ON pu.cart_uid = ci.cart_uid
-		                  JOIN products p    ON ci.product_uid = p.uid
+		                  JOIN products p    ON ci.product_uid = p.uid AND p.is_add_on
 		                 WHERE pu.uid = e.purchase_uid
 		                   AND ${feature_id} = ANY(p.granted_features))
 		     OR EXISTS (SELECT 1 FROM products p
