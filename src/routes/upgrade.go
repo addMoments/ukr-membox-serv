@@ -359,6 +359,14 @@ func (o order_routes_typ) ApplyUpgrade(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the upgrade could not be applied", http.StatusInternalServerError)
 			return
 		}
+		// Ek urun siparisinde fiziksel kalemler Payment_cb'deki gibi ilerler (event-addons.go).
+		cartSB := sqlbuilder.NewSelectBuilder()
+		cartSB.Select("cart_uid", "purchase_info").From("purchases").Where(cartSB.Equal("uid", purchaseUID))
+		if cartRow, cartErr := db.Query_one(cartSB); cartErr == nil {
+			if settleErr := settleCartItems(string(cartRow[0]), cartRow[1]); settleErr != nil {
+				fmt.Printf("[order.apply-upgrade] settle ERROR: purchase=%s err=%v\n", purchaseUID, settleErr)
+			}
+		}
 		_, appliedAt, _ = dbscripts.Purchase_upgrade_state(purchaseUID)
 		fmt.Printf("[order.apply-upgrade] purchase=%s event=%s applied\n", purchaseUID, eventUID)
 	}

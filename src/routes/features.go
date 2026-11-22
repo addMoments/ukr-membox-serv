@@ -19,8 +19,9 @@ type features_routes_typ struct{}
 var FeaturesRoute features_routes_typ
 
 // eventFeatures queries the union of all granted_features integers across all
-// products in the event's purchase cart and the package the event was upgraded to
-// (event_core_product_uid; Has_feature ile ayni kural).
+// products in the event's purchase cart, the package the event was upgraded to
+// (event_core_product_uid) and add-ons bought later for the event (event-addons.go, 27-event-addons.sql;
+// Has_feature ile ayni kural).
 func eventFeatures(eventUID string) (featureIDs []int, err error) {
 	bldr := sqlbuilder.BuildNamed(`
 		SELECT DISTINCT unnest(p.granted_features) AS feature_id
@@ -34,6 +35,14 @@ func eventFeatures(eventUID string) (featureIDs []int, err error) {
 		SELECT unnest(p.granted_features)
 		FROM events e
 		INNER JOIN products p ON p.uid = event_core_product_uid(e.uid)
+		WHERE e.uid = ${event_uid}
+		  AND e.deleted_at IS NULL
+		UNION
+		SELECT unnest(p.granted_features)
+		FROM events e
+		INNER JOIN purchases pu ON pu.event_uid = e.uid AND pu.upgrade_applied_at IS NOT NULL
+		INNER JOIN cart_items ci ON ci.cart_uid = pu.cart_uid
+		INNER JOIN products p ON p.uid = ci.product_uid AND p.is_add_on
 		WHERE e.uid = ${event_uid}
 		  AND e.deleted_at IS NULL
 	`, map[string]interface{}{

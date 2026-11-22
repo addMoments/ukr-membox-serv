@@ -177,6 +177,8 @@ func main() {
 	// Payment_cb yukseltmeyi uygular; admin yeniden uygulama ucu asagida (orders).
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/upgrades", auth.AuthMiddleware(routes.UpgradeRoutes.Options, "auth")).Methods("GET")
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/upgrade", auth.AuthMiddleware(routes.UpgradeRoutes.Purchase, "auth")).Methods("POST")
+	apiRoutes.HandleFunc("/event/{eventPackedUid}/addons", auth.AuthMiddleware(routes.UpgradeRoutes.AddonOptions, "auth")).Methods("GET")
+	apiRoutes.HandleFunc("/event/{eventPackedUid}/addons", auth.AuthMiddleware(routes.UpgradeRoutes.AddonPurchase, "auth")).Methods("POST")
 
 	apiRoutes.HandleFunc("/purchase", routes.ProductRoutes.Purchase)
 	apiRoutes.HandleFunc("/purchase/{encPackedUID}/status", routes.ProductRoutes.PurchaseStatus).Methods("GET")

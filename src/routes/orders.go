@@ -251,7 +251,11 @@ func (o order_routes_typ) ListOrders(w http.ResponseWriter, r *http.Request) {
 			COALESCE(p.promo_code_uid::text, '') AS promo_code_uid,
 			COALESCE(p.promo_code_text_snapshot, '') AS promo_code_text_snapshot,
 			COALESCE(p.event_uid::text, '') AS upgrade_event_uid,
-			COALESCE(p.upgrade_applied_at::text, '') AS upgrade_applied_at
+			COALESCE(p.upgrade_applied_at::text, '') AS upgrade_applied_at,
+			CASE WHEN p.event_uid IS NULL THEN ''
+			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind') THEN 'upgrade'
+			     ELSE 'addons' END AS event_order_kind
 		FROM purchases p
 		LEFT JOIN users u ON p.buyer_uid = u.uid
 		LEFT JOIN carts c ON p.cart_uid = c.uid
@@ -286,6 +290,8 @@ func (o order_routes_typ) ListOrders(w http.ResponseWriter, r *http.Request) {
 			// Excel 2.18: bos degilse siparis mevcut bir etkinligin yukseltmesi.
 			"upgrade_event_uid":  emptyStringAsNil(row[12]),
 			"upgrade_applied_at": emptyStringAsNil(row[13]),
+			// 'upgrade' paket/sure yukseltmesi, 'addons' sonradan alinan ek urun siparisi (27), bos: yeni etkinlik.
+			"event_order_kind": emptyStringAsNil(row[14]),
 		})
 	}
 
@@ -346,7 +352,11 @@ func (o order_routes_typ) GetOrder(w http.ResponseWriter, r *http.Request) {
 			COALESCE(p.upgrade_applied_at::text, '') AS upgrade_applied_at,
 			COALESCE(p.provider_id, '') AS provider_id,
 			COALESCE((SELECT e.name FROM events e WHERE e.uid = p.event_uid), '') AS upgrade_event_name,
-			COALESCE(p.purchase_info->>'phone', '') AS buyer_phone
+			COALESCE(p.purchase_info->>'phone', '') AS buyer_phone,
+			CASE WHEN p.event_uid IS NULL THEN ''
+			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind') THEN 'upgrade'
+			     ELSE 'addons' END AS event_order_kind
 		FROM purchases p
 		LEFT JOIN users u ON p.buyer_uid = u.uid
 		WHERE p.uid = ${purchase_uid}
@@ -478,6 +488,7 @@ func (o order_routes_typ) GetOrder(w http.ResponseWriter, r *http.Request) {
 			"event_name":       string(purchaseRow[14]),
 			"paid":             paid,
 			"applied_at":       emptyStringAsNil(purchaseRow[12]),
+			"kind":             string(purchaseRow[16]),
 		}
 	}
 
@@ -611,6 +622,8 @@ func (o order_routes_typ) GetMyOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Ek urunler: ilk siparisteki ve sonradan etkinlige alinanlar (event-addons.go, odemesi uygulanmis).
+	// Yukseltme kalemleri (upgrade_kind) de is_add_on oldugu icin haric.
 	itemsBldr := sqlbuilder.BuildNamed(`
 		SELECT
 			ci.uid,
@@ -627,11 +640,12 @@ func (o order_routes_typ) GetMyOrder(w http.ResponseWriter, r *http.Request) {
 			pr.fullfillment_type,
 			pr.granted_features::text
 		FROM events e
-		JOIN purchases pu ON e.purchase_uid = pu.uid
+		JOIN purchases pu ON (pu.uid = e.purchase_uid OR (pu.event_uid = e.uid AND pu.upgrade_applied_at IS NOT NULL))
 		JOIN carts c ON pu.cart_uid = c.uid
 		JOIN cart_items ci ON ci.cart_uid = c.uid
 		JOIN products pr ON ci.product_uid = pr.uid
 		WHERE e.uid = ${event_uid} AND e.deleted_at IS NULL AND pr.is_add_on = TRUE
+		  AND NOT pr.options ? 'upgrade_kind'
 	`, map[string]interface{}{"event_uid": eventUID})
 
 	itemRows, err := db.Query_all(itemsBldr)
@@ -720,7 +734,7 @@ func (o order_routes_typ) SubmitBuyerConfig(w http.ResponseWriter, r *http.Reque
 	verifyBldr := sqlbuilder.BuildNamed(`
 		SELECT ci.status
 		FROM events e
-		JOIN purchases pu ON e.purchase_uid = pu.uid
+		JOIN purchases pu ON (pu.uid = e.purchase_uid OR (pu.event_uid = e.uid AND pu.upgrade_applied_at IS NOT NULL))
 		JOIN carts c ON pu.cart_uid = c.uid
 		JOIN cart_items ci ON ci.cart_uid = c.uid
 		WHERE e.uid = ${event_uid} AND e.deleted_at IS NULL AND ci.uid = ${cart_item_uid}
@@ -782,7 +796,7 @@ func (o order_routes_typ) SubmitBuyerConfig(w http.ResponseWriter, r *http.Reque
 		saBldr := sqlbuilder.BuildNamed(`
 			SELECT pu.purchase_info, pr.options
 			FROM events e
-			JOIN purchases pu ON e.purchase_uid = pu.uid
+			JOIN purchases pu ON (pu.uid = e.purchase_uid OR (pu.event_uid = e.uid AND pu.upgrade_applied_at IS NOT NULL))
 			JOIN carts c ON pu.cart_uid = c.uid
 			JOIN cart_items ci ON ci.cart_uid = c.uid
 			JOIN products pr ON ci.product_uid = pr.uid

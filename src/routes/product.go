@@ -1241,13 +1241,15 @@ func (rfrnc product_routes_typ) PurchaseStatus(w http.ResponseWriter, r *http.Re
 	// Yukseltme siparisi (Excel 2.18): kayit linki yok; bekleme sayfasi hostu etkinlige yollar.
 	if upgradeEventUID, appliedAt, stateErr := dbscripts.Purchase_upgrade_state(purchaseUID); stateErr == nil && upgradeEventUID != "" {
 		packedEventUID, _ := utils.UUID.PackUUID(upgradeEventUID)
+		eventOrderInfo := types.Js_object{}
+		_ = json.Unmarshal(res[1], &eventOrderInfo)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(types.Js_object{
 			"status":     "success",
 			"upgrade":    true,
 			"applied":    appliedAt != "",
 			"event":      packedEventUID,
-			"return_url": upgradeReturnURL(upgradeEventUID, true),
+			"return_url": eventOrderReturnURL(upgradeEventUID, eventOrderInfo),
 		})
 		return
 	}

@@ -111,7 +111,7 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 	}
 	if providerID != "" && upgradeEventUID != "" {
 		// Yukseltme zaten islendi; tarayici etkinlik sayfasina doner.
-		redr_url = upgradeReturnURL(upgradeEventUID, true)
+		redr_url = eventOrderReturnURL(upgradeEventUID, purchaseInfo)
 		return
 	}
 	if providerID != "" {
@@ -229,7 +229,12 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 			return
 		}
 		fmt.Printf("[upgrade.apply] purchase=%s event=%s applied\n", purchaseUID, upgradeEventUID)
-		redr_url = upgradeReturnURL(upgradeEventUID, true)
+		// Sonradan alinan ek urun siparisi (event-addons.go): fiziksel urunler admin-action'a gecer,
+		// Nova Poshta irsaliyesi acilir. Yukseltme kalemleri dijital, durumlari degismez.
+		if settleErr := settleCartItems(string(res[2]), res[1]); settleErr != nil {
+			fmt.Printf("[upgrade.apply] settle ERROR: purchase=%s err=%v\n", purchaseUID, settleErr)
+		}
+		redr_url = eventOrderReturnURL(upgradeEventUID, purchaseInfo)
 		return
 	}
 

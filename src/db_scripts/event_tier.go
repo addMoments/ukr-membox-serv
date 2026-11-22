@@ -10,7 +10,8 @@ import (
 
 // Has_feature returns true if any product in the event's purchase cart, or the
 // package the event was upgraded to (event_core_product_uid), has featureID in its
-// granted_features array. Bir Classic etkinlik Premium'a gecince reklam alani acilir.
+// granted_features array. Bir Classic etkinlik Premium'a gecince reklam alani acilir; sonradan
+// alinan ek urun (event-addons.go) da ozelligini acar.
 func Has_feature(eventUID string, featureID int) (has bool, err error) {
 	bldr := sqlbuilder.BuildNamed(`
 		SELECT COUNT(*) FROM events e
@@ -25,6 +26,13 @@ func Has_feature(eventUID string, featureID int) (has bool, err error) {
 		                   AND ${feature_id} = ANY(p.granted_features))
 		     OR EXISTS (SELECT 1 FROM products p
 		                 WHERE p.uid = event_core_product_uid(e.uid)
+		                   AND ${feature_id} = ANY(p.granted_features))
+		     OR EXISTS (SELECT 1
+		                  FROM purchases pu
+		                  JOIN cart_items ci ON ci.cart_uid = pu.cart_uid
+		                  JOIN products p    ON p.uid = ci.product_uid AND p.is_add_on
+		                 WHERE pu.event_uid = e.uid
+		                   AND pu.upgrade_applied_at IS NOT NULL
 		                   AND ${feature_id} = ANY(p.granted_features))
 		  )
 	`, map[string]interface{}{"event_uid": eventUID, "feature_id": featureID})
