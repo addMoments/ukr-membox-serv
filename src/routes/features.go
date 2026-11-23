@@ -9,6 +9,7 @@ import (
 	networkutils "membox-serv/src/network_utils"
 	"membox-serv/src/utils"
 	"net/http"
+	"strconv"
 
 	"github.com/gorilla/mux"
 	"github.com/huandu/go-sqlbuilder"
@@ -24,6 +25,33 @@ var FeaturesRoute features_routes_typ
 // longer keeps the free package's AddMoments ads feature 5)
 // (event_core_product_uid) and add-ons bought later for the event (event-addons.go, 27-event-addons.sql;
 // Has_feature ile ayni kural).
+// eventAddonFeatures, etkinligin yalniz eklerden gelen ozellikleri: ilk siparisteki ekler ve sonradan
+// alinan ek siparisleri (paket haric). Paket yukseltmesiyle birlikte satilacak ekler hesaplanirken
+// gecerli paketin yerine hedef paket konur (event-addons.go packageUpgradeAddonOptions).
+func eventAddonFeatures(eventUID string) (featureIDs []int, err error) {
+	bldr := sqlbuilder.BuildNamed(`
+		SELECT DISTINCT unnest(p.granted_features)::text
+		FROM events e
+		INNER JOIN purchases pu ON pu.uid = e.purchase_uid
+		                        OR (pu.event_uid = e.uid AND pu.upgrade_applied_at IS NOT NULL)
+		INNER JOIN cart_items ci ON ci.cart_uid = pu.cart_uid
+		INNER JOIN products p ON p.uid = ci.product_uid AND p.is_add_on
+		WHERE e.uid = ${event_uid}
+		  AND e.deleted_at IS NULL
+	`, map[string]interface{}{"event_uid": eventUID})
+	rows, err := db.Query_all(bldr)
+	if err != nil {
+		return
+	}
+	featureIDs = []int{}
+	for _, row := range rows {
+		if id, convErr := strconv.Atoi(string(row[0])); convErr == nil {
+			featureIDs = append(featureIDs, id)
+		}
+	}
+	return
+}
+
 func eventFeatures(eventUID string) (featureIDs []int, err error) {
 	bldr := sqlbuilder.BuildNamed(`
 		SELECT DISTINCT unnest(p.granted_features) AS feature_id

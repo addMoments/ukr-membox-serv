@@ -70,6 +70,49 @@ func addonHiddenForEvent(fulfillment string, granted []int, eventFeatures []int)
 	return true
 }
 
+// addonProduct, acik bir ek urun: /api/products bicimindeki kaydi ve gizleme kurali icin alanlari.
+type addonProduct struct {
+	payload     types.Js_object
+	fulfillment string
+	granted     []int
+}
+
+// enabledAddonProducts, satilabilen acik ek urunler (yukseltme urunleri haric), onceligine gore.
+func enabledAddonProducts() (products []addonProduct, err error) {
+	products = []addonProduct{}
+	sb := sqlbuilder.NewSelectBuilder()
+	sb.Select(addonProductKeys...).From("products")
+	sb.Where("is_add_on", sb.Equal("is_enabled", true), "options->>'upgrade_kind' IS NULL",
+		sb.In("fullfillment_type", "digital", "physical"))
+	sb.OrderByAsc("priority")
+	rows, err := db.Query_all(sb)
+	if err != nil {
+		err = utils.Tag_err("ead3", err)
+		return
+	}
+	for _, row := range rows {
+		payload, convErr := productRowToPayload(row, addonProductKeys, []string{"options"}, []string{"granted_features"}, []string{"is_add_on", "is_enabled"})
+		if convErr != nil {
+			err = utils.Tag_err("ead4", convErr)
+			return
+		}
+		granted, _ := payload["granted_features"].([]int)
+		products = append(products, addonProduct{payload: payload, fulfillment: string(row[4]), granted: granted})
+	}
+	return
+}
+
+// addonsForFeatures, ozellikleri features olan bir etkinlige satilabilen ekler (addonHiddenForEvent kurali).
+func addonsForFeatures(products []addonProduct, features []int) []types.Js_object {
+	options := []types.Js_object{}
+	for _, product := range products {
+		if !addonHiddenForEvent(product.fulfillment, product.granted, features) {
+			options = append(options, product.payload)
+		}
+	}
+	return options
+}
+
 // eventAddonOptions, etkinlige satilabilen ekleri /api/products ile ayni bicimde, onceligine gore doner.
 // canBuy=false ise (free paket) liste bos.
 func eventAddonOptions(eventUID string) (current string, canBuy bool, options []types.Js_object, err error) {
@@ -89,30 +132,95 @@ func eventAddonOptions(eventUID string) (current string, canBuy bool, options []
 		err = utils.Tag_err("ead2", err)
 		return
 	}
-
-	sb := sqlbuilder.NewSelectBuilder()
-	sb.Select(addonProductKeys...).From("products")
-	sb.Where("is_add_on", sb.Equal("is_enabled", true), "options->>'upgrade_kind' IS NULL",
-		sb.In("fullfillment_type", "digital", "physical"))
-	sb.OrderByAsc("priority")
-	rows, err := db.Query_all(sb)
+	products, err := enabledAddonProducts()
 	if err != nil {
-		err = utils.Tag_err("ead3", err)
 		return
 	}
-	for _, row := range rows {
-		product, convErr := productRowToPayload(row, addonProductKeys, []string{"options"}, []string{"granted_features"}, []string{"is_add_on", "is_enabled"})
-		if convErr != nil {
-			err = utils.Tag_err("ead4", convErr)
+	options = addonsForFeatures(products, features)
+	return
+}
+
+// packageUpgradeAddonOptions, paket yukseltmesiyle ayni odemede satilabilen ekler (Fatih 23 Kasim 2026,
+// "Option 2": free paketten yukseltirken paketi secince ekler gelir). Etkinlik hedef pakete gecmis gibi
+// hesaplanir: hedef paketin ozellikleri + etkinlikte zaten olan eklerin ozellikleri; gecerli paketin
+// ozellikleri sayilmaz (free'nin AddMoments reklami yukseltmeyle gider, event_tier.go). Boylece Premium'a
+// reklam alani, ozel paketlere (AddMoments reklamli) reklam alani, hicbir ucretli pakete sesli mesaj
+// satilmaz. products bos ise acik ek urunler burada okunur.
+func packageUpgradeAddonOptions(eventUID string, target dbscripts.PackageInfo, products []addonProduct) (options []types.Js_object, err error) {
+	options = []types.Js_object{}
+	if target.ID == "" || target.ID == "free" {
+		return
+	}
+	addonFeatures, err := eventAddonFeatures(eventUID)
+	if err != nil {
+		err = utils.Tag_err("ead5", err)
+		return
+	}
+	if products == nil {
+		if products, err = enabledAddonProducts(); err != nil {
 			return
 		}
-		granted, _ := product["granted_features"].([]int)
-		if addonHiddenForEvent(string(row[4]), granted, features) {
-			continue
-		}
-		options = append(options, product)
 	}
+	features := append(append([]int{}, target.Features...), addonFeatures...)
+	options = addonsForFeatures(products, features)
 	return
+}
+
+// addonSelection, istekteki ek urun kalemlerini satilabilen seceneklerle eslestirir (sonradan ek urun ve
+// yukseltmeyle birlikte ek urun ayni kurallarla). Hata kodu bos degilse istek reddedilir:
+// ADDON_NOT_OFFERED (409) ya da ADDONS_INVALID (400).
+func addonSelection(items []upgradeItem, options []types.Js_object, ukrainian bool) (quantities map[string]int, total float64, hasPhysical bool, names []string, code string, msg string) {
+	byID := map[string]types.Js_object{}
+	for _, option := range options {
+		id, _ := option["id"].(string)
+		byID[id] = option
+	}
+	quantities = map[string]int{}
+	for _, item := range items {
+		option, offered := byID[item.ProductID]
+		if !offered {
+			return nil, 0, false, nil, "ADDON_NOT_OFFERED", "this add-on is not offered for the event: " + item.ProductID
+		}
+		if _, dup := quantities[item.ProductID]; dup {
+			return nil, 0, false, nil, "ADDONS_INVALID", "each add-on can be listed once"
+		}
+		if item.Quantity < 1 || item.Quantity > maxUpgradeQuantity {
+			return nil, 0, false, nil, "ADDONS_INVALID", fmt.Sprintf("quantity must be between 1 and %d", maxUpgradeQuantity)
+		}
+		quantities[item.ProductID] = item.Quantity
+		price, _ := strconv.ParseFloat(fmt.Sprint(option["price"]), 64)
+		total += price * float64(item.Quantity)
+		if option["fullfillment_type"] == "physical" {
+			hasPhysical = true
+		}
+		name, _ := option["display_name_en"].(string)
+		if nameUK, _ := option["display_name_uk"].(string); ukrainian && nameUK != "" {
+			name = nameUK
+		}
+		if name == "" {
+			name = item.ProductID
+		}
+		if item.Quantity > 1 {
+			name += fmt.Sprintf(" × %d", item.Quantity)
+		}
+		names = append(names, name)
+	}
+	return quantities, total, hasPhysical, names, "", ""
+}
+
+// selectedAddonConfigs, yalniz secilen urunlerin ayarlarini (checkout bicimi, JSON metni) birakir.
+// Gecersiz JSON varsa urun id'si badID'de doner.
+func selectedAddonConfigs(buyerConfigs map[string]string, quantities map[string]int) (configs map[string]string, badID string) {
+	configs = map[string]string{}
+	for id, cfg := range buyerConfigs {
+		if _, selected := quantities[id]; selected && strings.TrimSpace(cfg) != "" {
+			if !json.Valid([]byte(cfg)) {
+				return nil, id
+			}
+			configs[id] = cfg
+		}
+	}
+	return configs, ""
 }
 
 // GET /api/event/{eventPackedUid}/addons
@@ -226,47 +334,15 @@ func (ur upgrade_routes_typ) AddonPurchase(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	byID := map[string]types.Js_object{}
-	for _, option := range options {
-		id, _ := option["id"].(string)
-		byID[id] = option
-	}
-	quantities := map[string]int{}
-	total := 0.0
-	hasPhysical := false
-	names := []string{}
 	ukrainian := strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "uk")
-	for _, item := range req.Items {
-		option, offered := byID[item.ProductID]
-		if !offered {
-			_ = networkutils.SendErrorJSON(w, http.StatusConflict, "ADDON_NOT_OFFERED", "this add-on is not offered for the event: "+item.ProductID)
-			return
-		}
-		if _, dup := quantities[item.ProductID]; dup {
-			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", "each add-on can be listed once")
-			return
-		}
-		if item.Quantity < 1 || item.Quantity > maxUpgradeQuantity {
-			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", fmt.Sprintf("quantity must be between 1 and %d", maxUpgradeQuantity))
-			return
-		}
-		quantities[item.ProductID] = item.Quantity
-		price, _ := strconv.ParseFloat(fmt.Sprint(option["price"]), 64)
-		total += price * float64(item.Quantity)
-		if option["fullfillment_type"] == "physical" {
-			hasPhysical = true
-		}
-		name, _ := option["display_name_en"].(string)
-		if nameUK, _ := option["display_name_uk"].(string); ukrainian && nameUK != "" {
-			name = nameUK
-		}
-		if name == "" {
-			name = item.ProductID
-		}
-		if item.Quantity > 1 {
-			name += fmt.Sprintf(" × %d", item.Quantity)
-		}
-		names = append(names, name)
+	quantities, total, hasPhysical, names, code, msg := addonSelection(req.Items, options, ukrainian)
+	if code == "ADDON_NOT_OFFERED" {
+		_ = networkutils.SendErrorJSON(w, http.StatusConflict, code, msg)
+		return
+	}
+	if code != "" {
+		_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, code, msg)
+		return
 	}
 	if total <= 0 {
 		_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", "the order total must be above 0")
@@ -278,15 +354,10 @@ func (ur upgrade_routes_typ) AddonPurchase(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Yalniz secilen urunlerin ayari saklanir.
-	configs := map[string]string{}
-	for id, cfg := range req.BuyerConfigs {
-		if _, selected := quantities[id]; selected && strings.TrimSpace(cfg) != "" {
-			if !json.Valid([]byte(cfg)) {
-				_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", "invalid add-on settings: "+id)
-				return
-			}
-			configs[id] = cfg
-		}
+	configs, badID := selectedAddonConfigs(req.BuyerConfigs, quantities)
+	if badID != "" {
+		_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", "invalid add-on settings: "+badID)
+		return
 	}
 
 	userSB := sqlbuilder.NewSelectBuilder()
@@ -370,14 +441,20 @@ func (ur upgrade_routes_typ) AddonPurchase(w http.ResponseWriter, r *http.Reques
 }
 
 // eventOrderReturnURL, etkinlige bagli siparisin (yukseltme ya da ek urun) odemesinden sonra hostun
-// dondugu panel; ek urun siparisinde ?addons=done, yukseltmede ?upgrade=done bildirimi.
+// dondugu panel; ek urun siparisinde ?addons=done, yukseltmede ?upgrade=done bildirimi, ekli paket
+// yukseltmesinde ikisi birden (panoda iki bildirim de cikar).
 func eventOrderReturnURL(eventUID string, purchaseInfo types.Js_object) string {
-	if _, isAddons := purchaseInfo["addons"]; isAddons {
-		packed, err := utils.UUID.PackUUID(eventUID)
-		if err != nil {
-			return "/events"
-		}
-		return "/event/" + packed + "?addons=done"
+	_, isAddons := purchaseInfo["addons"]
+	_, isUpgrade := purchaseInfo["upgrade"]
+	if !isAddons {
+		return upgradeReturnURL(eventUID, true)
 	}
-	return upgradeReturnURL(eventUID, true)
+	packed, err := utils.UUID.PackUUID(eventUID)
+	if err != nil {
+		return "/events"
+	}
+	if isUpgrade {
+		return "/event/" + packed + "?upgrade=done&addons=done"
+	}
+	return "/event/" + packed + "?addons=done"
 }

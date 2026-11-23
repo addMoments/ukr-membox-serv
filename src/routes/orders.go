@@ -254,6 +254,10 @@ func (o order_routes_typ) ListOrders(w http.ResponseWriter, r *http.Request) {
 			COALESCE(p.upgrade_applied_at::text, '') AS upgrade_applied_at,
 			CASE WHEN p.event_uid IS NULL THEN ''
 			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind')
+			      AND EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options->>'upgrade_kind' IS NULL) THEN 'upgrade_addons'
+			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
 			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind') THEN 'upgrade'
 			     ELSE 'addons' END AS event_order_kind
 		FROM purchases p
@@ -290,7 +294,8 @@ func (o order_routes_typ) ListOrders(w http.ResponseWriter, r *http.Request) {
 			// Excel 2.18: bos degilse siparis mevcut bir etkinligin yukseltmesi.
 			"upgrade_event_uid":  emptyStringAsNil(row[12]),
 			"upgrade_applied_at": emptyStringAsNil(row[13]),
-			// 'upgrade' paket/sure yukseltmesi, 'addons' sonradan alinan ek urun siparisi (27), bos: yeni etkinlik.
+			// 'upgrade' paket/sure yukseltmesi, 'addons' sonradan alinan ek urun siparisi (27), 'upgrade_addons'
+			// eklerle birlikte paket yukseltmesi (23 Kasim 2026), bos: yeni etkinlik.
 			"event_order_kind": emptyStringAsNil(row[14]),
 		})
 	}
@@ -354,6 +359,10 @@ func (o order_routes_typ) GetOrder(w http.ResponseWriter, r *http.Request) {
 			COALESCE((SELECT e.name FROM events e WHERE e.uid = p.event_uid), '') AS upgrade_event_name,
 			COALESCE(p.purchase_info->>'phone', '') AS buyer_phone,
 			CASE WHEN p.event_uid IS NULL THEN ''
+			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind')
+			      AND EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
+			                   WHERE kci.cart_uid = p.cart_uid AND kp.options->>'upgrade_kind' IS NULL) THEN 'upgrade_addons'
 			     WHEN EXISTS (SELECT 1 FROM cart_items kci JOIN products kp ON kp.uid = kci.product_uid
 			                   WHERE kci.cart_uid = p.cart_uid AND kp.options ? 'upgrade_kind') THEN 'upgrade'
 			     ELSE 'addons' END AS event_order_kind

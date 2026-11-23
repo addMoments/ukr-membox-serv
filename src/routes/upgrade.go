@@ -43,6 +43,17 @@ type upgradeReq struct {
 	Items      []upgradeItem `json:"items"`
 	ProductID  string        `json:"product_id"` // tek kalem, adet 1 (ilk bicim)
 	ProviderID string        `json:"provider_id"`
+	// Paket yukseltmesiyle ayni odemede ek urun (Fatih 23 Kasim 2026, "Option 2"): items'ta paket
+	// kaleminin yaninda ek urun id'leri; ayarlar, adres ve telefon /addons ile ayni bicimde.
+	Phone           string            `json:"phone"`
+	BuyerConfigs    map[string]string `json:"buyer_configs"`
+	ShippingAddress *types.Js_object  `json:"shipping_address"`
+}
+
+// upgradeOptionWithAddons, seceneklerin cevabi: paket yukseltmesinde o paketle birlikte alinabilecek ekler.
+type upgradeOptionWithAddons struct {
+	dbscripts.UpgradeOption
+	Addons []types.Js_object `json:"addons,omitempty"`
 }
 
 // Premium'un +6 ay / +25 GB / +1 ay yuklemesi ayni odemede birden fazla alinabilir (musteri 22 Ekim: "Yes, it is
@@ -148,11 +159,31 @@ func (ur upgrade_routes_typ) Options(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Paket secenegine o paketle birlikte alinabilecek ekler eklenir (yukseltme sayfasinin 2. adimi).
+	var addonProducts []addonProduct
+	withAddons := make([]upgradeOptionWithAddons, 0, len(options))
+	for _, option := range options {
+		item := upgradeOptionWithAddons{UpgradeOption: option}
+		if option.Kind == "package" && option.ToPackageInfo != nil {
+			if addonProducts == nil {
+				if addonProducts, err = enabledAddonProducts(); err != nil {
+					http.Error(w, utils.Tag_err("upr3", err).Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+			if item.Addons, err = packageUpgradeAddonOptions(eventUID, *option.ToPackageInfo, addonProducts); err != nil {
+				http.Error(w, utils.Tag_err("upr4", err).Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		withAddons = append(withAddons, item)
+	}
+
 	networkutils.SendJson(types.Js_object{
 		"current_package": currentPackage,
 		// Galeri suresi bittiyse secenekler gosterilir ama satin alinamaz.
 		"window_open":  windowOpen,
-		"options":      options,
+		"options":      withAddons,
 		"max_quantity": maxUpgradeQuantity,
 	}, w)
 }
@@ -217,6 +248,30 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+
+	// Yukseltme seceneklerinde olmayan kalemler ek urun sayilir; yalniz bir paket yukseltmesiyle birlikte
+	// ve o paket icin satilan eklerden olabilir (packageUpgradeAddonOptions, secenek listesiyle ayni kural).
+	offeredUpgrade := map[string]bool{}
+	for _, option := range options {
+		offeredUpgrade[option.ID] = true
+	}
+	var addonItems []upgradeItem
+	if len(req.Items) > 0 {
+		upgradeItems := []upgradeItem{}
+		for _, item := range req.Items {
+			if offeredUpgrade[item.ProductID] {
+				upgradeItems = append(upgradeItems, item)
+			} else {
+				addonItems = append(addonItems, item)
+			}
+		}
+		req.Items = upgradeItems
+		if len(upgradeItems) == 0 && len(addonItems) > 0 {
+			// Ne yukseltme ne de paketle gelen ek: eski davranis (UPGRADE_NOT_OFFERED).
+			req.Items, addonItems = addonItems, nil
+		}
+	}
+
 	selected, quantities, total, code, msg := upgradeSelection(req, options)
 	if code == "UPGRADE_NOT_OFFERED" {
 		_ = networkutils.SendErrorJSON(w, http.StatusConflict, code, msg)
@@ -225,6 +280,56 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 	if code != "" {
 		_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, code, msg)
 		return
+	}
+
+	ukrainian := strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "uk")
+	var addonQuantities map[string]int
+	var addonNames []string
+	var configs map[string]string
+	phone := ""
+	hasPhysical := false
+	if len(addonItems) > 0 {
+		if len(selected) != 1 || selected[0].Kind != "package" || selected[0].ToPackageInfo == nil {
+			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "UPGRADE_INVALID", "add-ons can only be added to a package upgrade")
+			return
+		}
+		addonOptions, addonErr := packageUpgradeAddonOptions(eventUID, *selected[0].ToPackageInfo, nil)
+		if addonErr != nil {
+			err = addonErr
+			return
+		}
+		var addonTotal float64
+		addonQuantities, addonTotal, hasPhysical, addonNames, code, msg = addonSelection(addonItems, addonOptions, ukrainian)
+		if code == "ADDON_NOT_OFFERED" {
+			_ = networkutils.SendErrorJSON(w, http.StatusConflict, code, msg)
+			return
+		}
+		if code != "" {
+			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, code, msg)
+			return
+		}
+		var phoneOK bool
+		if phone, phoneOK = normalizeContactPhone(req.Phone); !phoneOK {
+			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "INVALID_PHONE", "invalid phone number")
+			return
+		}
+		if hasPhysical && !validShippingAddress(req.ShippingAddress) {
+			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "SHIPPING_ADDRESS_REQUIRED", "a delivery address is required for printed add-ons")
+			return
+		}
+		var badID string
+		if configs, badID = selectedAddonConfigs(req.BuyerConfigs, addonQuantities); badID != "" {
+			_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, "ADDONS_INVALID", "invalid add-on settings: "+badID)
+			return
+		}
+		total += addonTotal
+	}
+	allQuantities := map[string]int{}
+	for id, quantity := range quantities {
+		allQuantities[id] = quantity
+	}
+	for id, quantity := range addonQuantities {
+		allQuantities[id] = quantity
 	}
 
 	userSB := sqlbuilder.NewSelectBuilder()
@@ -237,14 +342,17 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 	email := string(userRow[0])
 
 	cart := types.Cart{}
-	cartUID, cartItems, err := cart.InsertQuantityMap(quantities)
+	cartUID, cartItems, err := cart.InsertQuantityMapWithConfigs(allQuantities, configs)
 	if err != nil {
+		if types.IsQuantityRuleError(err) {
+			stat_code = http.StatusUnprocessableEntity
+		}
 		err = utils.Tag_err("upp3", err)
 		return
 	}
 
 	productIDs := []string{}
-	for id := range quantities {
+	for id := range allQuantities {
 		productIDs = append(productIDs, id)
 	}
 	productSB := sqlbuilder.NewSelectBuilder()
@@ -264,6 +372,19 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		upgradeInfo[id] = quantity
 	}
 	purchaseInfo := types.Js_object{"email": email, "upgrade": upgradeInfo}
+	if len(addonQuantities) > 0 {
+		addonInfo := types.Js_object{}
+		for id, quantity := range addonQuantities {
+			addonInfo[id] = quantity
+		}
+		purchaseInfo["addons"] = addonInfo
+		if phone != "" {
+			purchaseInfo["phone"] = phone
+		}
+		if hasPhysical {
+			purchaseInfo["shipping_address"] = req.ShippingAddress
+		}
+	}
 	ib := sqlbuilder.NewInsertBuilder()
 	ib.InsertInto("purchases")
 	ib.Cols("purchase_info", "cart_uid", "provider", "buyer_uid", "event_uid", "gross_total", "discount_amount", "net_total")
@@ -287,7 +408,6 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ukrainian := strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "uk")
 	names := []string{}
 	for _, option := range selected {
 		name := option.NameEN
@@ -299,8 +419,9 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		}
 		names = append(names, name)
 	}
-	fmt.Printf("[upgrade.purchase] event=%s user=%s items=%v purchase=%s amount=%.2f\n",
-		eventUID, claims.UserUID, quantities, purchaseUID, total)
+	names = append(names, addonNames...)
+	fmt.Printf("[upgrade.purchase] event=%s user=%s items=%v addons=%v purchase=%s amount=%.2f\n",
+		eventUID, claims.UserUID, quantities, addonQuantities, purchaseUID, total)
 
 	err = provider.OpenPayment(w, r, payments.PaymentRequest{
 		Currency:               "UAH",
