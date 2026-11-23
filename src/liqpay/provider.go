@@ -173,26 +173,49 @@ func providerHandleCallback(w http.ResponseWriter, r *http.Request, pt payments.
 
 	fmt.Println("liqpay cb | status:", cbData.Status, "| payment_id:", cbData.PaymentId, "| order_id:", cbData.OrderId, "| pt.ReferenceNo:", pt.ReferenceNo)
 
-	if cbData.Status != "success" && cbData.Status != "sandbox" {
-		// Return a failed result so Payment_cb can record it and the pending page can show failure
-		fmt.Println("liqpay cb | non-success status:", cbData.Status)
-		return payments.PaymentRes{
-			ReferenceNo: pt.ReferenceNo,
-			Provider:    ProviderName,
-			ProviderId:  "failed:" + cbData.Status,
-		}, nil
-	}
-
+	// Imzali veri baska bir siparisin bildirim adresine gonderilemesin: basarisiz durumlar da
+	// siparisi degistirdigi icin kontrol artik her durumda yapiliyor (eskiden yalniz success'te).
 	if cbData.OrderId != pt.ReferenceNo {
 		fmt.Println("liqpay cb | order_id mismatch | cbData.OrderId:", cbData.OrderId, "| pt.ReferenceNo:", pt.ReferenceNo)
 		return payments.PaymentRes{}, fmt.Errorf("liqpay cb: order_id mismatch")
 	}
 
-	return payments.PaymentRes{
-		ReferenceNo: pt.ReferenceNo,
-		Provider:    ProviderName,
-		ProviderId:  fmt.Sprintf("%d", cbData.PaymentId),
-		Amount:      cbData.Amount,
-		Currency:    cbData.Currency,
-	}, nil
+	res := payments.PaymentRes{
+		ReferenceNo:  pt.ReferenceNo,
+		Provider:     ProviderName,
+		Amount:       cbData.Amount,
+		Currency:     cbData.Currency,
+		Status:       cbData.Status,
+		ServerNotice: true,
+		Outcome:      classifyStatus(cbData.Status),
+	}
+	switch res.Outcome {
+	case payments.OutcomePaid:
+		res.ProviderId = fmt.Sprintf("%d", cbData.PaymentId)
+	case payments.OutcomeFailed:
+		// purchases.provider_id UNIQUE: sabit "failed:failure" yalniz bir kez yazilabiliyordu, sonraki
+		// her basarisiz odeme 500 aliyordu (17 Nisan - 23 Kasim 2026). payment_id ile her kayit tekil.
+		res.ProviderId = fmt.Sprintf("failed:%s:%d", cbData.Status, cbData.PaymentId)
+		fmt.Println("liqpay cb | failed status:", cbData.Status)
+	default:
+		fmt.Println("liqpay cb | intermediate status, waiting for the final one:", cbData.Status)
+	}
+	return res, nil
+}
+
+// classifyStatus LiqPay durumunu odendi / kesin basarisiz / ara durum diye ayirir
+// (https://www.liqpay.ua/documentation/api/callback). success ve sandbox odenmistir; failure, error ve
+// reversed kesin sonuctur. Geri kalan her durum (wait_secure, 3ds_verify, otp_verify, processing,
+// prepared, wait_accept, ...) ara durumdur: LiqPay ardindan success ya da failure gonderir.
+// Eskiden ara durumlar da "failed:" yaziliyor, ardindan gelen success yok sayiliyordu: 12 Temmuz 2026'da
+// wait_secure'dan 1 dk sonra success gelen 1890 UAH'lik siparis hic islenmedi.
+func classifyStatus(status string) string {
+	switch status {
+	case "success", "sandbox":
+		return payments.OutcomePaid
+	case "failure", "error", "reversed":
+		return payments.OutcomeFailed
+	default:
+		return payments.OutcomePending
+	}
 }

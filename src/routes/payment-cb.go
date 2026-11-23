@@ -27,10 +27,21 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 
 	defer (func() {
 		if err != nil {
+			// Hata loglanir: pcb4 (provider_id UNIQUE ihlali) 17 Nisan - 23 Kasim 2026 arasi hic gorunmeden 500 dondu.
+			fmt.Printf("[payment_cb] ERROR: provider=%s status=%s provider_id=%s err=%v\n", paymentRes.Provider, paymentRes.Status, paymentRes.ProviderId, err)
 			if stat_code == 0 {
 				stat_code = 500
 			}
 			http.Error(w, err.Error(), stat_code)
+			return
+		}
+
+		// LiqPay sunucu bildirimi (server_url POST'u): karsida tarayici yok, alici result_url ile
+		// bekleme sayfasina doner. 200 almayan LiqPay ayni bildirimi saatlerce ~8 kez tekrar
+		// gonderiyordu, cunku burasi her bildirime 308 yonlendirme donuyordu (23 Kasim 2026).
+		if paymentRes.ServerNotice {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("ok"))
 			return
 		}
 
@@ -101,20 +112,48 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 	promoCodeUID := string(res[4])
 	// Bos degilse bu bir yukseltme siparisi (Excel 2.18): mevcut etkinlige bagli, kayit linki yok.
 	upgradeEventUID := string(res[5])
-	// Odeme basarisiz kaydedildiyse tarayici bekleme sayfasina gider; o sayfa basarisizligi
-	// gosterir (yukseltmede etkinlige donus linkiyle). Eskiden asagidaki dal burada da
-	// "Payment Successful" ve kayit linki veriyordu (2026-10-22).
-	if strings.HasPrefix(providerID, "failed:") {
-		fmt.Println("pcb | payment already recorded as failed, sending to the pending page")
+	// Odeme daha once dogrulanip yazildi mi ("failed:" kaydi odeme sayilmaz).
+	paidBefore := providerID != "" && !strings.HasPrefix(providerID, "failed:")
+
+	// Ara durum (wait_secure, 3ds_verify, ...): hicbir sey yazilmaz, siparis beklemede kalir; LiqPay
+	// ardindan success ya da failure gonderir.
+	if paymentRes.Outcome == payments.OutcomePending {
+		fmt.Println("pcb | intermediate status, nothing written:", paymentRes.Status, "purchase:", purchaseUID)
 		redr_url = "/checkout/pending/" + pt.ReferenceNo
 		return
 	}
-	if providerID != "" && upgradeEventUID != "" {
+
+	// Kesin basarisizlik: yalniz odenmemis siparise yazilir. Onceki bir basarisizligin ustune yazabilir
+	// (alici LiqPay sayfasinda ikinci karti dener), odenmis siparisi asla bozmaz (reversed = iade).
+	// Bekleme sayfasi "failed:" onekini gorup basarisizligi gosterir.
+	if paymentRes.Outcome == payments.OutcomeFailed {
+		redr_url = "/checkout/pending/" + pt.ReferenceNo
+		if paidBefore {
+			fmt.Println("pcb | failure after a recorded payment, order left as paid:", paymentRes.ProviderId, "purchase:", purchaseUID)
+			return
+		}
+		fub := sqlbuilder.NewUpdateBuilder()
+		fub.Update("purchases").Set(
+			fub.Assign("provider_id", paymentRes.ProviderId),
+			fub.Assign("provider", paymentRes.Provider),
+		).Where(
+			fub.Equal("uid", purchaseUID),
+			fub.Or(fub.IsNull("provider_id"), fub.Like("provider_id", "failed:%")),
+		)
+		if failErr := db.Exec(fub); failErr != nil {
+			err = utils.Tag_err("pcb4f", failErr)
+			return
+		}
+		fmt.Println("pcb | failure recorded:", paymentRes.ProviderId, "purchase:", purchaseUID)
+		return
+	}
+
+	if paidBefore && upgradeEventUID != "" {
 		// Yukseltme zaten islendi; tarayici etkinlik sayfasina doner.
 		redr_url = eventOrderReturnURL(upgradeEventUID, purchaseInfo)
 		return
 	}
-	if providerID != "" {
+	if paidBefore {
 		// Already processed by a previous callback — skip DB writes but still
 		// redirect the browser to the notice page (handles browser GET arriving after server POST)
 		decEmail := purchaseInfo["email"].(string)
@@ -155,19 +194,23 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 	//        verisinde gorunuyor; GET'i kabul etmek odemeden kayit linki aldiriyordu
 	//        (2026-10-22). Odeme yalnizca imzasi dogrulanmis sunucu bildirimiyle islenir.
 	if paymentRes.ProviderId == "browser_redirect" {
-		fmt.Println("pcb | browser_redirect before the verified callback, sending to the pending page")
+		// Odenmemis ya da basarisiz kaydedilmis siparis: bekleme sayfasi durumu kendisi gosterir.
+		fmt.Println("pcb | browser_redirect without a verified payment, sending to the pending page")
 		redr_url = "/checkout/pending/" + pt.ReferenceNo
 		return
 	}
 
+	// Dogrulanmis odeme. Once basarisiz kaydedilmis siparisin de ustune yazar: alici ilk karti
+	// reddedilince LiqPay sayfasinda baska kartla odeyebilir, bu odeme kaybolmamali. Esanli iki
+	// success bildiriminden yalniz biri satir dondurur (digeri duplicate sayilir).
 	ub := sqlbuilder.NewUpdateBuilder()
-	fmt.Println("pcb | writing provider_id:", paymentRes.ProviderId, "for purchase:", purchaseUID)
+	fmt.Println("pcb | writing provider_id:", paymentRes.ProviderId, "for purchase:", purchaseUID, "previous:", providerID)
 	ub.Update("purchases").Set(
 		ub.Assign("provider_id", paymentRes.ProviderId),
 		ub.Assign("provider", paymentRes.Provider),
 	).Where(
 		ub.Equal("uid", purchaseUID),
-		ub.IsNull("provider_id"),
+		ub.Or(ub.IsNull("provider_id"), ub.Like("provider_id", "failed:%")),
 	)
 	ub.SQL("RETURNING uid")
 	updateRows, updateErr := db.Query_all(ub)
@@ -183,28 +226,6 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 		return
 	}
 	fmt.Println("pcb | provider_id written successfully")
-
-	// Failed payment from server POST — record it and stop processing
-	if strings.HasPrefix(paymentRes.ProviderId, "failed:") {
-		msgScreen := types.MessageScreen{
-			Title:   "Payment Failed!",
-			Message: "There was an error processing your payment.",
-			Subtext: "If your card has been charged, please contact support with your transaction ID.",
-			Buttons: []types.MessageScreenButton{
-				{Text: "Contact Support", Href: "/contact"},
-				{Text: "Try Again", Href: "/checkout"},
-			},
-			Warning: "Transaction ID: " + packedPurchaseUID,
-			Image:   "https://addmoments.com.ua/ui/assets/err.svg",
-		}
-		encodedMsgScreen, encErr := msgScreen.Encode()
-		if encErr != nil {
-			err = utils.Tag_err("pcb4f", encErr)
-			return
-		}
-		redr_url = "/notice/" + encodedMsgScreen
-		return
-	}
 
 	if promoCodeUID != "" && paymentRes.ProviderId != "browser_redirect" {
 		// Promo kullanimini yalniz basarili odeme ilk kez islenirken artiriyoruz.

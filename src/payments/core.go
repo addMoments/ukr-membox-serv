@@ -37,7 +37,21 @@ type PaymentRes struct {
 	ProviderId  string  `json:"provider_id"`
 	Amount      float64 `json:"amount"`
 	Currency    string  `json:"currency"`
+	// Outcome: bildirimin sonucu. Bos ya da OutcomePaid = odendi (sahte saglayici bos birakir),
+	// OutcomeFailed = kesin basarisiz, OutcomePending = ara durum (LiqPay wait_secure, 3ds_verify...).
+	Outcome string `json:"-"`
+	// Status: saglayicinin ham durumu (LiqPay: success, failure, wait_secure...), yalniz log icin.
+	Status string `json:"-"`
+	// ServerNotice: saglayicinin imzali sunucu bildirimi (LiqPay server_url POST'u). Payment_cb buna
+	// yonlendirme degil 200 doner; tarayici yok ve LiqPay 200 almazsa bildirimi tekrar tekrar gonderir.
+	ServerNotice bool `json:"-"`
 }
+
+const (
+	OutcomePaid    = "paid"
+	OutcomeFailed  = "failed"
+	OutcomePending = "pending"
+)
 
 type PaymentToken struct {
 	ReferenceNo string
