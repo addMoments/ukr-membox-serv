@@ -38,6 +38,14 @@ func (rfrnc signin_routes_typ) WhoAmI(w http.ResponseWriter, r *http.Request) {
 
 	claims := r.Context().Value("claims").(auth.TokenClaims)
 	payload = claims
+	// Demo etkinliginde sahip/ortak yonetici kendi participant'iyla girdiyse misafir sayfasi
+	// "yuklemeleriniz silinmez" notunu gostersin (Fatih 25 Kasim).
+	if auth.IsDemoOwnerGuest(claims) {
+		payload = struct {
+			auth.TokenClaims
+			DemoOwner bool `json:"demo_owner"`
+		}{claims, true}
+	}
 	stat_code = 200
 
 }

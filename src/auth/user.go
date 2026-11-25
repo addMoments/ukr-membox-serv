@@ -240,6 +240,15 @@ func AuthMiddleware(next http.HandlerFunc, role string) http.HandlerFunc {
 					err = errors.New("event is not live")
 					return
 				}
+				// Demo etkinliginin sahibi giris yapmissa yeni anonim misafir yerine kendi
+				// participant'iyla girer; yuklemeleri silinmez (demo_owner.go).
+				if ownerParticipant := demoOwnerParticipant(r, eventUID); ownerParticipant != "" {
+					claims, err = issueDemoOwnerGuestToken(w, TokenClaims{}, ownerParticipant, eventUID)
+					if err != nil {
+						err = utils.Tag_err("gu4.2", err)
+					}
+					return
+				}
 				claims, _, err = Authorize(w, r, role, "", eventPackedUID)
 				return
 			}
@@ -291,6 +300,16 @@ func AuthMiddleware(next http.HandlerFunc, role string) http.HandlerFunc {
 			if !inEvent {
 				err = errors.New("guest token belongs to another event")
 				stat_code = http.StatusUnauthorized
+				return
+			}
+
+			// Demo sahibi daha once (giris yapmadan ya da bu duzeltmeden once) anonim misafir
+			// token'i almis olabilir; o token sahibin participant'iyla degistirilir.
+			if ownerParticipant := demoOwnerParticipant(r, eventUID); ownerParticipant != "" && ownerParticipant != claims.UserUID {
+				claims, err = issueDemoOwnerGuestToken(w, claims, ownerParticipant, eventUID)
+				if err != nil {
+					err = utils.Tag_err("gu4.3", err)
+				}
 				return
 			}
 
