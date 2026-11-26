@@ -12,6 +12,7 @@ import (
 	"membox-serv/src/mycrypto"
 	networkutils "membox-serv/src/network_utils"
 	"membox-serv/src/payments"
+	"membox-serv/src/promo"
 	"membox-serv/src/types"
 	"membox-serv/src/utils"
 	"net/http"
@@ -48,6 +49,9 @@ type upgradeReq struct {
 	Phone           string            `json:"phone"`
 	BuyerConfigs    map[string]string `json:"buyer_configs"`
 	ShippingAddress *types.Js_object  `json:"shipping_address"`
+	// Promosyon kodu (Fatih 24 Kasim 2026): yalniz free paketten Premium'a yukseltmede indirim verir, kural
+	// promo.Validate'te (discountsAsPremium). Bos ise eski akis aynen.
+	PromoCode string `json:"promo_code"`
 }
 
 // upgradeOptionWithAddons, seceneklerin cevabi: paket yukseltmesinde o paketle birlikte alinabilecek ekler.
@@ -192,8 +196,10 @@ func (ur upgrade_routes_typ) Options(w http.ResponseWriter, r *http.Request) {
 // Body: {"items": [{"product_id": "premium_extra_storage", "quantity": 2}, ...], "provider_id": "liqpay"}
 //
 //	ya da tek kalem icin {"product_id": "upgrade_standard_plus"}
+//	istege bagli "promo_code": "CODE" (yalniz free -> Premium indirim alir; digerlerinde promo_requires_premium)
 //
-// Cevap odeme saglayicisinin formu (normal /api/purchase ile ayni bicim).
+// Cevap odeme saglayicisinin formu (normal /api/purchase ile ayni bicim); %100 promo ile 0 ₴ ise
+// {"type": "redirect", "url": "/event/<uid>?upgrade=done"}. Promo hatasi: 400 {"code": "promo_..."}.
 func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 	eventUID, claims, ok := upgradeEventFromRequest(w, r)
 	if !ok {
@@ -332,6 +338,33 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		allQuantities[id] = quantity
 	}
 
+	// Ne: Promosyon kodu verildiyse indirim S&P checkout'taki gibi burada yeniden hesaplanir (istemcinin
+	//     onizlemesine guvenilmez); gecersizse sepet ve siparis acilmadan 400 + promo hata kodu doner.
+	// Neden: Fatih 24 Kasim 2026, free paketten yukseltme "yeni satin alim gibi", promo yalniz Premium'a.
+	//        Ucretli etkinligin secenekleri free -> Premium icermedigi icin onlarda promo_requires_premium doner.
+	hasPromoCode := promo.NormalizeCode(req.PromoCode) != ""
+	var promoQuote promo.Quote
+	var promoPartnershipUID, promoPartnershipSnapshot interface{}
+	paymentAmount := total
+	if hasPromoCode {
+		promoQuote, err = promo.Validate(req.PromoCode, allQuantities)
+		if err != nil {
+			if code, isPromoErr := promo.ErrorCodeOf(err); isPromoErr {
+				_ = networkutils.SendErrorJSON(w, http.StatusBadRequest, string(code), err.Error())
+				err = nil
+				return
+			}
+			err = utils.Tag_err("upp9", err)
+			return
+		}
+		paymentAmount = promoQuote.NetTotal
+		promoPartnershipUID, promoPartnershipSnapshot, err = loadPromoPartnershipSnapshot(promoQuote.PromoCodeUID)
+		if err != nil {
+			err = utils.Tag_err("upp10", err)
+			return
+		}
+	}
+
 	userSB := sqlbuilder.NewSelectBuilder()
 	userSB.Select("COALESCE(mail, '')").From("users").Where(userSB.Equal("uid", claims.UserUID))
 	userRow, err := db.Query_one(userSB)
@@ -387,8 +420,19 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 	}
 	ib := sqlbuilder.NewInsertBuilder()
 	ib.InsertInto("purchases")
-	ib.Cols("purchase_info", "cart_uid", "provider", "buyer_uid", "event_uid", "gross_total", "discount_amount", "net_total")
-	ib.Values(purchaseInfo.Json(), cartUID, provider.Name, claims.UserUID, eventUID, total, 0, total)
+	if hasPromoCode {
+		// Kolonlar /api/purchase ile ayni: promo raporu ve admin siparis ekrani bunlari okur; kullanim sayaci
+		// odeme dogrulaninca Payment_cb'de (0 ₴ ise asagida recordFreePayment'ta) bir kez artar.
+		ib.Cols("purchase_info", "cart_uid", "provider", "buyer_uid", "event_uid",
+			"promo_code_uid", "promo_code_text_snapshot", "promo_partnership_uid", "promo_partnership_snapshot",
+			"gross_total", "discount_amount", "net_total")
+		ib.Values(purchaseInfo.Json(), cartUID, provider.Name, claims.UserUID, eventUID,
+			promoQuote.PromoCodeUID, promoQuote.PromoCodeTextSnapshot, promoPartnershipUID, promoPartnershipSnapshot,
+			promoQuote.GrossTotal, promoQuote.DiscountAmount, promoQuote.NetTotal)
+	} else {
+		ib.Cols("purchase_info", "cart_uid", "provider", "buyer_uid", "event_uid", "gross_total", "discount_amount", "net_total")
+		ib.Values(purchaseInfo.Json(), cartUID, provider.Name, claims.UserUID, eventUID, total, 0, total)
+	}
 	ib.SQL("RETURNING uid")
 	res, err := db.Query_one(ib)
 	if err != nil {
@@ -396,6 +440,31 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	purchaseUID := string(res[0])
+
+	// Ne: %100 promo kodu ve ek secilmemis: odenecek tutar 0, LiqPay acilmaz. Siparis "free" saglayicisiyla
+	//     odenmis sayilir (promo sayaci bir artar), yukseltme hemen uygulanir, tarayici panoya
+	//     ?upgrade=done ile doner (startUpgradePayment `url` yanitini izler).
+	// Neden: LiqPay 0 tutarli odeme acmaz (S&P'deki 0 ₴ siparisle ayni yol, 13 Kasim 2026).
+	// Not: Uygulama hata verirse siparis odenmis kalir; admin siparis ekranindan yeniden uygular (ApplyUpgrade).
+	if hasPromoCode && paymentAmount <= 0 {
+		if err = recordFreePayment(purchaseUID, promoQuote.PromoCodeUID); err != nil {
+			err = utils.Tag_err("upp11", err)
+			return
+		}
+		if _, err = dbscripts.Apply_event_upgrade(purchaseUID); err != nil {
+			fmt.Printf("[upgrade.apply] ERROR: purchase=%s event=%s err=%v (free order)\n", purchaseUID, eventUID, err)
+			err = utils.Tag_err("upp12", err)
+			return
+		}
+		if settleErr := settleCartItems(cartUID, []byte(purchaseInfo.Json())); settleErr != nil {
+			fmt.Printf("[upgrade.apply] settle ERROR: purchase=%s err=%v\n", purchaseUID, settleErr)
+		}
+		fmt.Printf("[upgrade.purchase] event=%s user=%s items=%v addons=%v purchase=%s amount=0 promo=%s free order applied\n",
+			eventUID, claims.UserUID, quantities, addonQuantities, purchaseUID, promoQuote.PromoCodeTextSnapshot)
+		w.Header().Set("Content-Type", "application/json")
+		err = json.NewEncoder(w).Encode(map[string]string{"type": "redirect", "url": eventOrderReturnURL(eventUID, purchaseInfo)})
+		return
+	}
 
 	packedPurchaseUID, err := utils.UUID.PackUUID(purchaseUID)
 	if err != nil {
@@ -420,14 +489,14 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 		names = append(names, name)
 	}
 	names = append(names, addonNames...)
-	fmt.Printf("[upgrade.purchase] event=%s user=%s items=%v addons=%v purchase=%s amount=%.2f\n",
-		eventUID, claims.UserUID, quantities, addonQuantities, purchaseUID, total)
+	fmt.Printf("[upgrade.purchase] event=%s user=%s items=%v addons=%v purchase=%s amount=%.2f gross=%.2f promo=%s\n",
+		eventUID, claims.UserUID, quantities, addonQuantities, purchaseUID, paymentAmount, total, promoQuote.PromoCodeTextSnapshot)
 
 	err = provider.OpenPayment(w, r, payments.PaymentRequest{
 		Currency:               "UAH",
 		Addcomission_to_amount: true,
 		Note:                   "Addmoments: " + strings.Join(names, ", "),
-		Amount:                 total,
+		Amount:                 paymentAmount,
 		Name:                   email,
 		ReferenceNo:            encPackedPurchaseUID,
 	})

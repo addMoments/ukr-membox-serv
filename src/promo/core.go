@@ -12,6 +12,7 @@ import (
 )
 
 const premiumProductID = "premium"
+const freeProductID = "free"
 
 type ErrorCode string
 
@@ -77,6 +78,10 @@ type productLine struct {
 	ID       string
 	Price    float64
 	Quantity int
+	// Yukseltme urunlerinde products.options alanlari (upgrade_kind, upgrade_from, upgrade_to); digerlerinde bos.
+	UpgradeKind string
+	UpgradeFrom string
+	UpgradeTo   string
 }
 
 // NormalizeCode keeps promo comparisons consistent with the DB unique index:
@@ -212,7 +217,13 @@ func loadProductLines(purchaseInfo map[string]int) ([]productLine, error) {
 	}
 
 	sb := sqlbuilder.NewSelectBuilder()
-	sb.Select("id", "price").
+	sb.Select(
+		"id",
+		"price",
+		"COALESCE(options->>'upgrade_kind', '')",
+		"COALESCE(options->>'upgrade_from', '')",
+		"COALESCE(options->>'upgrade_to', '')",
+	).
 		From("products").
 		Where(sb.In("id", db.Interface_ar(productIDs)...))
 
@@ -232,9 +243,12 @@ func loadProductLines(purchaseInfo map[string]int) ([]productLine, error) {
 		}
 		productID := string(row[0])
 		lines = append(lines, productLine{
-			ID:       productID,
-			Price:    price,
-			Quantity: purchaseInfo[productID],
+			ID:          productID,
+			Price:       price,
+			Quantity:    purchaseInfo[productID],
+			UpgradeKind: string(row[2]),
+			UpgradeFrom: string(row[3]),
+			UpgradeTo:   string(row[4]),
 		})
 	}
 
@@ -247,11 +261,24 @@ func calculateSubtotals(lines []productLine) (grossTotal float64, premiumSubtota
 	for _, line := range lines {
 		lineTotal := line.Price * float64(line.Quantity)
 		grossTotal += lineTotal
-		if line.ID == premiumProductID {
+		if discountsAsPremium(line) {
 			premiumSubtotal += lineTotal
 		}
 	}
 	return roundMoney(grossTotal), roundMoney(premiumSubtotal)
+}
+
+// discountsAsPremium, promo indiriminin uygulandigi kalem mi: Premium paketin kendisi ya da free paketten
+// Premium'a yukseltme (upgrade_free_premium).
+// Neden: Fatih 24 Kasim 2026: "From free to premium, it is like a new purchase. Also promo is only valid for
+// premium package." Ucretli paketler arasi yukseltmeler (Mini/Classic -> Premium dahil) promosuz kalir
+// (Solomiia 22 Ekim), ekler hicbir yerde indirime girmez. Yukseltme urunu normal /api/purchase'ta zaten
+// reddedildigi icin bu kalem yalniz etkinlik sayfasindaki yukseltme odemesinde indirim alir.
+func discountsAsPremium(line productLine) bool {
+	if line.ID == premiumProductID {
+		return true
+	}
+	return line.UpgradeKind == "package" && line.UpgradeFrom == freeProductID && line.UpgradeTo == premiumProductID
 }
 
 func parsePgBool(value []byte) bool {
