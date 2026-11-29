@@ -154,36 +154,10 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if paidBefore {
-		// Already processed by a previous callback — skip DB writes but still
-		// redirect the browser to the notice page (handles browser GET arriving after server POST)
-		decEmail := purchaseInfo["email"].(string)
-		pt.ReferenceNo = packedPurchaseUID
-		pt.Status = "m:" + decEmail
-		pt.Provider = "admt_payment"
-		encPaymentTkn, encErr := pt.Encrypt(env.Env().PaymentSecret)
-		if encErr != nil {
-			stat_code = http.StatusOK
-			return
-		}
-		server_url := "https://" + env.Env().ServRoot
-		signup_url := server_url + "/signup/" + encPaymentTkn
-		msgScreen := types.MessageScreen{
-			Title:   "Payment Successful!",
-			Message: "A signup link has been sent to user " + decEmail,
-			Subtext: "Click the link in your inbox or the button below to sign up.",
-			Buttons: []types.MessageScreenButton{
-				{Text: "Sign up now", Href: signup_url},
-			},
-			Link:    signup_url,
-			Warning: "Transaction ID: " + packedPurchaseUID,
-			Image:   "https://addmoments.com.ua/ui/assets/checkmark.svg",
-		}
-		encodedMsgScreen, encErr := msgScreen.Encode()
-		if encErr != nil {
-			stat_code = http.StatusOK
-			return
-		}
-		redr_url = "/notice/" + encodedMsgScreen
+		// Daha once islenmis siparis (sunucu bildiriminden sonra gelen tarayici GET'i): DB'ye yazilmaz,
+		// tarayici bekleme sayfasina gider. O sayfa durumu yokluyor; giris yapmis alicinin etkinligini
+		// acip ona goturur, digerlerine "Payment Successful / Sign up now" ekranini gosterir (28 Kasim).
+		redr_url = "/checkout/pending/" + pt.ReferenceNo
 		return
 	}
 

@@ -1267,6 +1267,21 @@ func (rfrnc product_routes_typ) PurchaseStatus(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// Ne: Giris yapmis host kendi e-postasiyla yeni paket aldiysa etkinlik hemen hesabina acilir,
+	//     bekleme sayfasi onu etkinlige goturur; kayit linki ekrani gosterilmez (Fatih 28 Kasim).
+	// Neden: Etkinlik yalniz e-postadaki linkle aciliyordu; linke tiklamayan host etkinligini gormuyordu.
+	if eventUID, attached := attachPurchaseToSignedInBuyer(r, purchaseUID, decEmail); attached {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(types.Js_object{
+			"status":     "success",
+			"attached":   true,
+			"email":      decEmail,
+			"net_total":  netTotal,
+			"return_url": upgradeReturnURL(eventUID, false),
+		})
+		return
+	}
+
 	pt := payments.PaymentToken{
 		ReferenceNo: packedUID,
 		Status:      "m:" + decEmail,
@@ -1614,6 +1629,10 @@ func (rfrnc product_routes_typ) Purchase(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			err = utils.Tag_err("mcef", err)
 			return
+		}
+		// Giris yapmis host kendi e-postasiyla aldiysa etkinlik hemen acilir (bkz. PurchaseStatus).
+		if eventUID, attached := attachPurchaseToSignedInBuyer(r, purchaseUID, req.Email); attached {
+			redirectURL = upgradeReturnURL(eventUID, false)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		err = json.NewEncoder(w).Encode(map[string]string{"type": "redirect", "url": redirectURL})
