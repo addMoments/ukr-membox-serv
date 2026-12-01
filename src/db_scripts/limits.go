@@ -180,3 +180,40 @@ func Check_upload_limits(eventUID string, clientUID string, newCount int, newByt
 
 	return nil
 }
+
+// ErrCollaboratorLimitReached: paketin collaborator siniri dolu (Fatih 1 Aralik 2026: Mini 0, Classic 3).
+var ErrCollaboratorLimitReached = errors.New("collaborator limit reached")
+
+// Check_collaborator_limit, etkinlige bir collaborator daha eklenebilir mi bakar. Sinir core paketin
+// options.collaborator_count alaninda (30-package-limits.sql; -1 ya da tanimsiz = sinirsiz) ve sahibin
+// disindaki yoneticileri sayar (events.admins - 1). userUID bos degilse ve o kullanici zaten yoneticiyse
+// hicbir sey eklenmeyecegi icin sinira takilmaz. Davetler saklanmadigi icin kontrol hem davet gonderilirken
+// (collab.go) hem davet kabul edilirken (signup_email.go) yapilir: sinir dolmadan gonderilmis eski bir davet
+// de dolu etkinlige yonetici ekleyemez.
+func Check_collaborator_limit(eventUID string, userUID string) (limit int, err error) {
+	value, defined, err := Event_option_number(eventUID, "collaborator_count")
+	if err != nil || !defined || value < 0 {
+		return -1, err
+	}
+	limit = int(value)
+
+	bldr := sqlbuilder.BuildNamed(`
+		SELECT GREATEST(COALESCE(cardinality(admins), 0) - 1, 0),
+		       COALESCE(${user_uid} <> '' AND ${user_uid} = ANY(admins::text[]), FALSE)
+		FROM events
+		WHERE uid = ${event_uid} AND deleted_at IS NULL
+	`, map[string]interface{}{"event_uid": eventUID, "user_uid": userUID})
+	res, err := db.Query_one(bldr)
+	if err != nil {
+		err = utils.Tag_err("lim4", err)
+		return
+	}
+	if string(res[1]) == "t" || string(res[1]) == "true" {
+		return
+	}
+	used, _ := strconv.Atoi(strings.TrimSpace(string(res[0])))
+	if used+1 > limit {
+		err = ErrCollaboratorLimitReached
+	}
+	return
+}

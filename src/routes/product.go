@@ -1000,6 +1000,9 @@ func (rfrnc product_routes_typ) AdminUpdateProduct(w http.ResponseWriter, r *htt
 		{"storage_gb", "storage_gb"},
 		{"guest_media_count", "guest_media_count"},
 		{"guest_storage_gb", "guest_storage_gb"},
+		// Album ve collaborator siniri (Fatih 1 Aralik 2026; 30-package-limits.sql, limits.go).
+		{"album_count", "album_count"},
+		{"collaborator_count", "collaborator_count"},
 	} {
 		value, has, parseErr := getFirstIntField(req, f.field)
 		if !has {
@@ -1016,6 +1019,27 @@ func (rfrnc product_routes_typ) AdminUpdateProduct(w http.ResponseWriter, r *htt
 			return
 		}
 		options[f.option] = value
+		optionsChanged = true
+	}
+
+	// "What else is included?" satirlari (Fatih 1 Aralik 2026): Services & Prices kartinda acilir liste, satir
+	// basina bir madde. Yalniz paketlerde; bos metin anahtari kaldirir (kartta link de kaybolur).
+	for _, key := range []string{"more_bullets_en", "more_bullets_uk"} {
+		value, has := getFirstStringField(req, key)
+		if !has {
+			continue
+		}
+		if isAddOn {
+			stat_code = http.StatusUnprocessableEntity
+			err = errors.New(key + " can only be set on a package")
+			return
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			delete(options, key)
+		} else {
+			options[key] = value
+		}
 		optionsChanged = true
 	}
 

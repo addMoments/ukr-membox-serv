@@ -158,6 +158,14 @@ func (r signup_email_routes_typ) Post(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 
+	// Collaborator daveti: paketin siniri dolduysa hesap acilmadan dur (Fatih 1 Aralik 2026). Davet, sinir
+	// dolmadan once gonderilmis olabilir; davetler saklanmadigi icin kontrol burada da gerekli.
+	if strings.HasPrefix(pt.Status, "c:") {
+		if statusCode, err = collaboratorInviteLimit(req, pt.ReferenceNo, ""); err != nil {
+			return
+		}
+	}
+
 	// 5. Hash password
 	hashedPassword, err := mycrypto.HashPassword(postReq.Password)
 	if err != nil {
@@ -334,6 +342,9 @@ func (r signup_email_routes_typ) Attach(w http.ResponseWriter, req *http.Request
 	userUid := string(res[1])
 
 	if strings.HasPrefix(pt.Status, "c:") {
+		if statusCode, err = collaboratorInviteLimit(req, pt.ReferenceNo, userUid); err != nil {
+			return
+		}
 		eventUid, err := utils.UUID.UnpackUUID(pt.ReferenceNo)
 		if err != nil {
 			return
@@ -468,4 +479,21 @@ func validateSignupToken(encToken string) (pt payments.PaymentToken, ownerEmail 
 	}
 
 	return pt, ownerEmail, nil
+}
+
+// collaboratorInviteLimit, collaborator davetinin kabulunde paketin sinirini uygular (Check_collaborator_limit).
+// Sinir doluysa 409 ve davet edilen kisinin dilinde aciklama doner; kayit sayfasi metni oldugu gibi gosterir.
+func collaboratorInviteLimit(r *http.Request, packedEventUID string, userUID string) (int, error) {
+	eventUID, err := utils.UUID.UnpackUUID(packedEventUID)
+	if err != nil {
+		return 400, err
+	}
+	limit, err := dbscripts.Check_collaborator_limit(eventUID, userUID)
+	if errors.Is(err, dbscripts.ErrCollaboratorLimitReached) {
+		return http.StatusConflict, errors.New(networkutils.CollaboratorLimitMessage(r, limit))
+	}
+	if err != nil {
+		return 500, utils.Tag_err("sel1", err)
+	}
+	return 0, nil
 }

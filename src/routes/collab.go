@@ -230,11 +230,16 @@ func (cr collaborator_routes_typ) New(w http.ResponseWriter, r *http.Request) {
 	var stat_code = 0
 	var payload interface{}
 	var err error
+	var collabLimit int
 
 	defer (func() {
 		if err != nil {
 			if errors.Is(err, dbscripts.ErrEventClosed) {
 				_ = networkutils.SendErrorJSON(w, http.StatusGone, "EVENT_CLOSED", networkutils.EventClosedMessage(r))
+				return
+			}
+			if errors.Is(err, dbscripts.ErrCollaboratorLimitReached) {
+				_ = networkutils.SendErrorJSON(w, http.StatusConflict, "COLLABORATOR_LIMIT_REACHED", networkutils.CollaboratorLimitMessage(r, collabLimit))
 				return
 			}
 			if stat_code == 0 {
@@ -270,6 +275,14 @@ func (cr collaborator_routes_typ) New(w http.ResponseWriter, r *http.Request) {
 	}
 	if !is_admin {
 		err = errors.New("unauthorized")
+		return
+	}
+
+	// Paketin collaborator siniri (Fatih 1 Aralik 2026: Mini 0, Classic 3). Dolu etkinlikte davet maili gitmez;
+	// kabul ederken de ayni kontrol var (signup_email.go).
+	// Hata cevabi yukaridaki defer'da (ErrCollaboratorLimitReached -> 409 COLLABORATOR_LIMIT_REACHED).
+	collabLimit, err = dbscripts.Check_collaborator_limit(eventUid, "")
+	if err != nil {
 		return
 	}
 
