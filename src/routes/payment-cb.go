@@ -235,6 +235,15 @@ func (rfrnc payment_cb_routes_typ) Payment_cb(w http.ResponseWriter, r *http.Req
 
 	decEmail, _ := purchaseInfo["email"].(string)
 	redr_url, err = completeEventPurchase(string(res[2]), res[1], decEmail, packedPurchaseUID)
+
+	// Ne: Siparisi giris yapmis host kendi e-postasiyla verdiyse etkinlik burada hesabina acilir.
+	// Neden: Eskiden yalniz bekleme sayfasinin yoklamasi aciyordu; "Back to website"e basmayan
+	//        hostun etkinligi olusmuyordu (Fatih 30 Kasim videosu). Hesabin e-postasi siparis
+	//        acildiktan sonra degismis olabilir, yeniden bakilir. Odeme yukarida kaydedildigi icin
+	//        tamamlama adimlarindaki bir hata etkinligi engellemez.
+	if attachUserUID, _ := purchaseInfo["attach_user_uid"].(string); attachUserUID != "" && accountMailIs(attachUserUID, decEmail) {
+		attachPurchaseToAccount(attachUserUID, purchaseUID)
+	}
 }
 
 // completeEventPurchase, odemesi dogrulanmis (provider_id yazilmis) yeni etkinlik siparisini

@@ -1561,6 +1561,12 @@ func (rfrnc product_routes_typ) Purchase(w http.ResponseWriter, r *http.Request)
 	}
 
 	purchaseInfo := types.Js_object{"email": req.Email}
+	// Ne: Giris yapmis host kendi e-postasiyla siparis veriyorsa hesabi siparise yazilir.
+	// Neden: LiqPay bildirimi etkinligi bu hesaba hemen acar; alici odemeden sonra siteye
+	//        donmese de etkinlik listesinde gorunur (Fatih 30 Kasim videosu).
+	if attachUserUID, signedIn := signedInAccountForEmail(r, req.Email); signedIn {
+		purchaseInfo["attach_user_uid"] = attachUserUID
+	}
 	if contactPhone != "" {
 		purchaseInfo["phone"] = contactPhone
 	}

@@ -6,6 +6,7 @@ import (
 	db "membox-serv/src/db_layer"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/huandu/go-sqlbuilder"
 )
@@ -24,6 +25,16 @@ import (
 // baska birine aitse ya da silinmisse dokunulmaz. Siparis baska bir hesaba baglanmissa dokunulmaz.
 // Odemenin dogrulanmis olmasi cagiranin (PurchaseStatus) sorumlulugundadir.
 func attachPurchaseToSignedInBuyer(r *http.Request, purchaseUID, purchaseEmail string) (eventUID string, ok bool) {
+	userUID, ok := signedInAccountForEmail(r, purchaseEmail)
+	if !ok {
+		return "", false
+	}
+	return attachPurchaseToAccount(userUID, purchaseUID)
+}
+
+// signedInAccountForEmail, istegin hesap token'i (role=auth) gecerliyse ve hesabin e-postasi
+// verilen e-postayla ayniysa hesabin uid'ini doner.
+func signedInAccountForEmail(r *http.Request, email string) (userUID string, ok bool) {
 	tokenStr, err := auth.GetToken(r)
 	if err != nil {
 		return "", false
@@ -32,17 +43,36 @@ func attachPurchaseToSignedInBuyer(r *http.Request, purchaseUID, purchaseEmail s
 	if err != nil || claims.Role != "auth" || claims.UserUID == "" {
 		return "", false
 	}
+	if !accountMailIs(claims.UserUID, email) {
+		return "", false
+	}
+	return claims.UserUID, true
+}
 
+// accountMailIs, hesabin e-postasi verilen e-postayla ayni mi (buyuk/kucuk harf, bosluk yok sayilir).
+func accountMailIs(userUID, email string) bool {
 	userSB := sqlbuilder.NewSelectBuilder()
-	userSB.Select("COALESCE(mail, '')").From("users").Where(userSB.Equal("uid", claims.UserUID))
+	userSB.Select("COALESCE(mail, '')").From("users").Where(userSB.Equal("uid", userUID))
 	userRes, err := db.Query_one(userSB)
 	if err != nil {
-		return "", false
+		return false
 	}
 	accountMail := strings.TrimSpace(string(userRes[0]))
-	if accountMail == "" || !strings.EqualFold(accountMail, strings.TrimSpace(purchaseEmail)) {
-		return "", false
-	}
+	return accountMail != "" && strings.EqualFold(accountMail, strings.TrimSpace(email))
+}
+
+// attachPurchaseToAccount, odenmis yeni paket siparisinin etkinligini hesaba acar (ya da bu hesabin
+// zaten acilmis etkinligini doner). Hesap/e-posta eslesmesi ve odemenin dogrulanmasi cagiranindir.
+// Cagiranlar: PurchaseStatus ve 0 TL siparis (istekteki token ile), LiqPay bildirimi (siparis
+// acilirken kaydedilen attach_user_uid ile; alici siteye donmese de etkinlik acilir, Fatih 30 Kasim).
+//
+// attachMu: LiqPay bildirimi ile bekleme sayfasinin yoklamasi ayni anda gelebilir; ikisi de "etkinlik
+// yok" gorup iki etkinlik acmasin diye kontrol + acma tek seferde yapilir (serv tek surec).
+var attachMu sync.Mutex
+
+func attachPurchaseToAccount(userUID, purchaseUID string) (eventUID string, ok bool) {
+	attachMu.Lock()
+	defer attachMu.Unlock()
 
 	// Siparis baska bir hesaba baglanmissa (buyer_uid) dokunma.
 	buyerSB := sqlbuilder.NewSelectBuilder()
@@ -51,7 +81,7 @@ func attachPurchaseToSignedInBuyer(r *http.Request, purchaseUID, purchaseEmail s
 	if err != nil {
 		return "", false
 	}
-	if buyer := string(buyerRes[0]); buyer != "" && !strings.EqualFold(buyer, claims.UserUID) {
+	if buyer := string(buyerRes[0]); buyer != "" && !strings.EqualFold(buyer, userUID) {
 		return "", false
 	}
 
@@ -59,7 +89,7 @@ func attachPurchaseToSignedInBuyer(r *http.Request, purchaseUID, purchaseEmail s
 	// cop kutusundaki etkinligin yerine yenisi acilmaz.
 	eventSB := sqlbuilder.NewSelectBuilder()
 	eventSB.Select("uid", "(deleted_at IS NULL)::text",
-		fmt.Sprintf("(%s = ANY(admins))::text", eventSB.Var(claims.UserUID))).
+		fmt.Sprintf("(%s = ANY(admins))::text", eventSB.Var(userUID))).
 		From("events").Where(eventSB.Equal("purchase_uid", purchaseUID)).
 		OrderBy("created_at").Desc().Limit(1)
 	existing, qErr := db.Query_one(eventSB)
@@ -75,11 +105,11 @@ func attachPurchaseToSignedInBuyer(r *http.Request, purchaseUID, purchaseEmail s
 		return "", false
 	}
 
-	eventUID, err = openPurchasedEvent(claims.UserUID, purchaseUID)
+	eventUID, err = openPurchasedEvent(userUID, purchaseUID)
 	if err != nil {
-		fmt.Printf("[purchase] attach to signed-in buyer failed: purchase=%s user=%s err=%v\n", purchaseUID, claims.UserUID, err)
+		fmt.Printf("[purchase] attach to signed-in buyer failed: purchase=%s user=%s err=%v\n", purchaseUID, userUID, err)
 		return "", false
 	}
-	fmt.Printf("[purchase] attached to signed-in buyer: purchase=%s user=%s event=%s\n", purchaseUID, claims.UserUID, eventUID)
+	fmt.Printf("[purchase] attached to signed-in buyer: purchase=%s user=%s event=%s\n", purchaseUID, userUID, eventUID)
 	return eventUID, true
 }
