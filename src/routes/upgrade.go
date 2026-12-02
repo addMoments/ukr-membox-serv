@@ -456,6 +456,7 @@ func (ur upgrade_routes_typ) Purchase(w http.ResponseWriter, r *http.Request) {
 			err = utils.Tag_err("upp12", err)
 			return
 		}
+		sendUpgradeMailAsync(purchaseUID)
 		if settleErr := settleCartItems(cartUID, []byte(purchaseInfo.Json())); settleErr != nil {
 			fmt.Printf("[upgrade.apply] settle ERROR: purchase=%s err=%v\n", purchaseUID, settleErr)
 		}
@@ -549,6 +550,7 @@ func (o order_routes_typ) ApplyUpgrade(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the upgrade could not be applied", http.StatusInternalServerError)
 			return
 		}
+		sendUpgradeMailAsync(purchaseUID)
 		// Ek urun siparisinde fiziksel kalemler Payment_cb'deki gibi ilerler (event-addons.go).
 		cartSB := sqlbuilder.NewSelectBuilder()
 		cartSB.Select("cart_uid", "purchase_info").From("purchases").Where(cartSB.Equal("uid", purchaseUID))
