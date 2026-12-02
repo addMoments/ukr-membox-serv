@@ -845,10 +845,11 @@ func (o order_routes_typ) RetryWaybill(w http.ResponseWriter, r *http.Request) {
 // activationLinkState, bir satin almanin aktivasyon (signup) linkini ya da link neden
 // uretilemedigini tasir.
 type activationLinkState struct {
-	URL    string
-	Email  string
-	Reason string // bos degilse link uretilemez
-	Status int    // Reason doluyken donulecek HTTP kodu
+	URL     string
+	Email   string
+	CartUID string // satin alma maili notu icin (sendActivationMail)
+	Reason  string // bos degilse link uretilemez
+	Status  int    // Reason doluyken donulecek HTTP kodu
 }
 
 // activationLinkFor, aktivasyon linkini uretmeye calisir.
@@ -859,7 +860,7 @@ type activationLinkState struct {
 // "Resend is available although there is no purchase".
 func activationLinkFor(purchaseUID string) activationLinkState {
 	sb := sqlbuilder.NewSelectBuilder()
-	sb.Select("COALESCE(provider_id, '')", "purchase_info", "COALESCE(event_uid::text, '')").From("purchases").Where(sb.Equal("uid", purchaseUID))
+	sb.Select("COALESCE(provider_id, '')", "purchase_info", "COALESCE(event_uid::text, '')", "COALESCE(cart_uid::text, '')").From("purchases").Where(sb.Equal("uid", purchaseUID))
 	res, err := db.Query_one(sb)
 	if err != nil {
 		return activationLinkState{Reason: "order not found", Status: http.StatusNotFound}
@@ -900,7 +901,7 @@ func activationLinkFor(purchaseUID string) activationLinkState {
 		return activationLinkState{Reason: "could not build the activation link", Status: http.StatusInternalServerError}
 	}
 
-	return activationLinkState{URL: signupURL, Email: email}
+	return activationLinkState{URL: signupURL, Email: email, CartUID: string(res[3])}
 }
 
 // POST /api/admin/orders/{purchaseUID}/resend-activation
@@ -920,7 +921,7 @@ func (o order_routes_typ) ResendActivation(w http.ResponseWriter, r *http.Reques
 
 	fmt.Printf("[order.resend] purchase=%s to=%s\n", purchaseUID, state.Email)
 
-	if mailErr := sendActivationMail(state.Email, state.URL); mailErr != nil {
+	if mailErr := sendActivationMail(state.Email, state.URL, state.CartUID); mailErr != nil {
 		fmt.Printf("[order.resend] ERROR: purchase=%s to=%s err=%v\n", purchaseUID, state.Email, mailErr)
 		http.Error(w, "the email could not be sent", http.StatusBadGateway)
 		return

@@ -296,7 +296,7 @@ func completeEventPurchase(cartUID string, purchaseInfoRaw []byte, decEmail stri
 	redr_url = "/notice/" + encodedMsgScreen
 
 	fmt.Println("sending email to ", decEmail)
-	emailErr := sendActivationMail(decEmail, signup_url)
+	emailErr := sendActivationMail(decEmail, signup_url, cartUID)
 	if emailErr != nil {
 		fmt.Println("email send error (non-fatal): ", emailErr)
 	}
