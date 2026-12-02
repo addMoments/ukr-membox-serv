@@ -24,7 +24,33 @@ type Mail_serv struct {
 	Username        string `json:"username"`
 	Password        string `json:"password"`
 	Display_name    string `json:"display_name"`
-	sendMutex       sync.Mutex
+	// Istege bagli (Resend'e gecis, 2 Aralik 2026): SMTP kullanici adi bir e-posta adresi
+	// degilse ("resend") gonderen adres ve Gonderilenler kopyasinin IMAP hesabi ayri verilir.
+	// Bos olanlar eski davranisa duser: From = username, IMAP = SMTP sunucusu + hesabi.
+	From_address  string `json:"from_address"`
+	Imap_server   string `json:"imap_server"`
+	Imap_username string `json:"imap_username"`
+	Imap_password string `json:"imap_password"`
+	sendMutex     sync.Mutex
+}
+
+func or_default(val, def string) string {
+	if strings.TrimSpace(val) == "" {
+		return def
+	}
+	return val
+}
+
+// Gonderen adres (From ve SMTP MAIL FROM).
+func (m *Mail_serv) from_address() string { return or_default(m.From_address, m.Username) }
+
+// Gonderilenler kopyasinin IMAP sunucusu ve hesabi.
+func (m *Mail_serv) imap_server() string { return or_default(m.Imap_server, m.Outgoing_server) }
+func (m *Mail_serv) imap_username() string {
+	return or_default(m.Imap_username, m.Username)
+}
+func (m *Mail_serv) imap_password() string {
+	return or_default(m.Imap_password, m.Password)
 }
 
 var Info_mail *Mail_serv
@@ -171,7 +197,7 @@ func (m *Mail_serv) send(
 	}
 	defer client.Close()
 
-	from := m.Username
+	from := m.from_address()
 
 	if err := client.Mail(from); err != nil {
 		fmt.Printf("[email] ERROR: set sender failed from=%s err=%v\n", from, err)
@@ -227,7 +253,7 @@ func (m *Mail_serv) build_message(
 
 	var msg bytes.Buffer
 	write_mail_header(&msg, "To", strings.Join(to, ", "))
-	write_mail_header(&msg, "From", fmt.Sprintf("%s <%s>", encode_header(m.Display_name), m.Username))
+	write_mail_header(&msg, "From", fmt.Sprintf("%s <%s>", encode_header(m.Display_name), m.from_address()))
 	write_mail_header(&msg, "Subject", encode_header(subject))
 	write_mail_header(&msg, "Date", ids.date)
 	write_mail_header(&msg, "Message-ID", ids.message_id)
@@ -258,8 +284,9 @@ func (m *Mail_serv) build_message(
 }
 
 func (m *Mail_serv) sender_domain() string {
-	if i := strings.LastIndex(m.Username, "@"); i >= 0 && i+1 < len(m.Username) {
-		return m.Username[i+1:]
+	from := m.from_address()
+	if i := strings.LastIndex(from, "@"); i >= 0 && i+1 < len(from) {
+		return from[i+1:]
 	}
 	return m.Outgoing_server
 }

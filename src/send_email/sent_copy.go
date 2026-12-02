@@ -19,7 +19,7 @@ const (
 )
 
 // Ne: Gonderilmis bir mesajin birebir kopyasini noreply kutusunun Gonderilenler klasorune koyar.
-// Nasil: SMTP ile ayni sunucu ve hesapla IMAP'e (993, implicit TLS) girer, \Sent isaretli
+// Nasil: imap_server/imap_username/imap_password ile (bos ise SMTP'ninkiler) IMAP'e (993, implicit TLS) girer, \Sent isaretli
 //
 //	klasoru LIST'ten bulur ve mesaji okunmus olarak APPEND eder.
 //
@@ -28,8 +28,8 @@ const (
 //	kopya koymuyor. Musteri aktivasyon maillerini orada gormek istedi (madde 2.2).
 func (m *Mail_serv) save_sent_copy(raw []byte) error {
 	dialer := &net.Dialer{Timeout: imap_timeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", fmt.Sprintf("%s:%d", m.Outgoing_server, imap_port), &tls.Config{
-		ServerName: m.Outgoing_server,
+	conn, err := tls.DialWithDialer(dialer, "tcp", fmt.Sprintf("%s:%d", m.imap_server(), imap_port), &tls.Config{
+		ServerName: m.imap_server(),
 		MinVersion: tls.VersionTLS12,
 	})
 	if err != nil {
@@ -40,7 +40,7 @@ func (m *Mail_serv) save_sent_copy(raw []byte) error {
 	// Takilan bir sunucu goroutine'i sonsuza kadar tutmasin.
 	conn.SetDeadline(time.Now().Add(imap_timeout))
 
-	return imap_append_to_sent(conn, m.Username, m.Password, raw)
+	return imap_append_to_sent(conn, m.imap_username(), m.imap_password(), raw)
 }
 
 type imap_literal []byte
