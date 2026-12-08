@@ -162,6 +162,13 @@ func main() {
 	apiRoutes.HandleFunc("/admin/addmoments-ads/upload-url", auth.SuperAdminMiddleware(routes.AddmomentsAdsRoutes.AdminUploadURL)).Methods("POST")
 	// T-14 uyari mail + T-0 soft-delete'i manuel tetikler. ?dry_run=true ile
 	// hicbir veriyi degistirmeden sadece etkilenecek sayilari raporlar.
+	// Musteriye ozel paket (Fatih 7 Aralik 2026; 33-custom-packages.sql, routes/custom_package.go).
+	apiRoutes.HandleFunc("/admin/custom-packages", auth.SuperAdminMiddleware(routes.CustomPackageRoutes.AdminList)).Methods("GET")
+	apiRoutes.HandleFunc("/admin/custom-packages", auth.SuperAdminMiddleware(routes.CustomPackageRoutes.AdminCreate)).Methods("POST")
+	apiRoutes.HandleFunc("/admin/custom-packages/links/{linkUid}/revoke", auth.SuperAdminMiddleware(routes.CustomPackageRoutes.AdminRevokeLink)).Methods("POST")
+	apiRoutes.HandleFunc("/admin/custom-packages/{productUid}/links", auth.SuperAdminMiddleware(routes.CustomPackageRoutes.AdminNewLink)).Methods("POST")
+	apiRoutes.HandleFunc("/custom-package/{token}", routes.CustomPackageRoutes.PublicGet).Methods("GET")
+	apiRoutes.HandleFunc("/custom-package/{token}/claim", auth.AuthMiddleware(routes.CustomPackageRoutes.Claim, "auth")).Methods("POST")
 	apiRoutes.HandleFunc("/admin/run-storage-check", auth.SuperAdminMiddleware(routes.AdminStorageRoutes.RunStorageCheck)).Methods("POST")
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/features", auth.AuthMiddleware(routes.FeaturesRoute.Private, "auth")).Methods("GET")
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/public-features", routes.FeaturesRoute.Public).Methods("GET")
@@ -237,6 +244,7 @@ func main() {
 	authRoutes.HandleFunc("/signup/email/{token}/attach", routes.SignupEmailRoutes.Attach).Methods("POST")
 	// Free kayit (18 Kasim 2026): token'siz kayit formu free paket etkinligini tek adimda acar.
 	authRoutes.HandleFunc("/signup/free", routes.SignupEmailRoutes.Free).Methods("POST")
+	authRoutes.HandleFunc("/custom-package/{token}/signup", routes.CustomPackageRoutes.SignupClaim).Methods("POST")
 
 	authRoutes.HandleFunc("/password-reset/request", routes.PasswordResetRoutes.Request).Methods("POST")
 	authRoutes.HandleFunc("/password-reset/confirm", routes.PasswordResetRoutes.Confirm).Methods("POST")
