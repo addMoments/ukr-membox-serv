@@ -225,7 +225,8 @@ func (ar album_routes_typ) AdjustQR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := defaultQRReq
-	if r.ContentLength != 0 {
+	custom := r.ContentLength != 0
+	if custom {
 		if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
 			err = utils.Tag_err("alq1", err)
 			stat_code = http.StatusBadRequest
@@ -241,6 +242,14 @@ func (ar album_routes_typ) AdjustQR(w http.ResponseWriter, r *http.Request) {
 	if err = qr.UpdateAlbumQR(eventPacked, albumPacked, opts...); err != nil {
 		err = utils.Tag_err("alq2", err)
 		return
+	}
+
+	// Host'un sectigi ayar kaydedilir (QR sayfasi geri acildiginda ayni logo/renk gorunsun).
+	if custom {
+		if err = saveQRSettings(album.EventUID, album.UID, req); err != nil {
+			err = utils.Tag_err("alq3", err)
+			return
+		}
 	}
 }
 

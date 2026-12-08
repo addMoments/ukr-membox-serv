@@ -15,6 +15,9 @@ import (
 	s3wrap "membox-serv/src/s3-wrap"
 	"membox-serv/src/utils"
 	"net/http"
+	"strings"
+
+	db "membox-serv/src/db_layer"
 
 	"github.com/gorilla/mux"
 	"github.com/yeqown/go-qrcode/writer/standard"
@@ -26,6 +29,70 @@ type adjust_qr_req struct {
 	FgColor string `json:"fgColor"`
 	Shape   string `json:"shape"`
 	Logo    string `json:"logo"`
+	// NoLogo: "Don't use a logo" isaretli. Logo yolu yine kaydedilir ki isaret kalkinca geri gelsin.
+	NoLogo bool `json:"noLogo"`
+}
+
+// QR ayarlari events.qr_settings'te hedef basina tutulur (34-qr-settings.sql):
+// ana QR "event" anahtarinda, album QR'lari albumun uid'i altinda.
+const qrSettingsEventKey = "event"
+
+// validQRLogoPath: logo yalnizca QR logosu yuklemesinden gelebilir (/uload/<user>/qr_logo/<id>.<ext>).
+func validQRLogoPath(p string) bool {
+	return strings.HasPrefix(p, "/uload/") && strings.Contains(p, "/qr_logo/") && !strings.Contains(p, "..")
+}
+
+// saveQRSettings, uretilen QR'in ayarini etkinlik kaydina yazar.
+// Neden: Eskiden ayar yalnizca tarayicida (logo hic) tutuluyordu ve QR sayfasi her acilista QR'i
+// yeniden uretiyordu; sayfaya donen host basili QR'daki logoyu siliyordu (Fatih, 8 Aralik 2026 videosu).
+func saveQRSettings(eventUID string, key string, req adjust_qr_req) error {
+	val, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	_, err = db.Db().Exec(`UPDATE events
+		   SET qr_settings = jsonb_set(COALESCE(qr_settings, '{}'::jsonb), ARRAY[$2::text], $3::jsonb, true)
+		 WHERE uid = $1`, eventUID, key, string(val))
+	return err
+}
+
+// Get_qr_settings: GET /api/qr/{eventPackedUid}/settings — etkinligin tum QR ayarlari
+// ({"event": {...}, "<albumUid>": {...}}), yalniz etkinlik yoneticisine.
+func Get_qr_settings(w http.ResponseWriter, r *http.Request) {
+	claims, ok := r.Context().Value("claims").(auth.TokenClaims)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	eventUID, err := utils.UUID.UnpackUUID(mux.Vars(r)["eventPackedUid"])
+	if err != nil {
+		http.Error(w, "invalid event", http.StatusBadRequest)
+		return
+	}
+	isAdmin, err := dbscripts.Is_events_admin(eventUID, claims.UserUID)
+	if errors.Is(err, dbscripts.ErrEventClosed) {
+		_ = networkutils.SendErrorJSON(w, http.StatusGone, "EVENT_CLOSED", networkutils.EventClosedMessage(r))
+		return
+	}
+	// Is_events_admin yonetici olmayana "unauthorized" hatasi doner.
+	if err != nil && err.Error() == "unauthorized" {
+		http.Error(w, "unauthorized", http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		http.Error(w, utils.Tag_err("qrs1", err).Error(), http.StatusInternalServerError)
+		return
+	}
+	if !isAdmin {
+		http.Error(w, "unauthorized", http.StatusForbidden)
+		return
+	}
+	var raw []byte
+	if err = db.Db().QueryRow(`SELECT COALESCE(qr_settings, '{}'::jsonb) FROM events WHERE uid = $1`, eventUID).Scan(&raw); err != nil {
+		http.Error(w, utils.Tag_err("qrs2", err).Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = networkutils.SendJson(json.RawMessage(raw), w)
 }
 
 func Adjust_event_qr(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +163,11 @@ func Adjust_event_qr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err = saveQRSettings(eventUID, qrSettingsEventKey, req); err != nil {
+		err = utils.Tag_err("mce6", err)
+		return
+	}
+
 	payload = []byte("ok")
 	return
 
@@ -132,7 +204,12 @@ func buildQROptions(req adjust_qr_req) (opts []standard.ImageOption, err error) 
 		opts = append(opts, shape)
 	}
 
-	if req.Logo != "" {
+	if req.Logo != "" && !validQRLogoPath(req.Logo) {
+		err = errors.New("invalid logo")
+		return
+	}
+
+	if req.Logo != "" && !req.NoLogo {
 		var logo io.ReadCloser
 		logo, err = s3wrap.Public_s3.Get(req.Logo)
 		if err != nil {

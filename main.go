@@ -146,6 +146,7 @@ func main() {
 	apiRoutes.HandleFunc("/upload/{purpose}", auth.AuthMiddleware(routes.UploadRoutes.Upload, "auth"))
 	apiRoutes.HandleFunc("/auth/upload/{uploadPackedUid}", auth.AuthMiddleware(routes.UploadRoutes.Delete, "auth")).Methods("DELETE")
 	apiRoutes.HandleFunc("/auth/event/{eventPackedUid}/trash/delete", auth.AuthMiddleware(routes.UploadRoutes.DeleteTrashed, "auth")).Methods("POST")
+	apiRoutes.HandleFunc("/qr/{eventPackedUid}/settings", auth.AuthMiddleware(routes.Get_qr_settings, "auth")).Methods("GET")
 	apiRoutes.HandleFunc("/qr/{eventPackedUid}", auth.AuthMiddleware(routes.Adjust_event_qr, "auth"))
 	apiRoutes.HandleFunc("/qr/{eventPackedUid}/album/{albumPackedUid}", auth.AuthMiddleware(routes.AlbumRoutes.AdjustQR, "auth")).Methods("POST")
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/albums/ensure-qr", auth.AuthMiddleware(routes.AlbumRoutes.EnsureQRs, "auth")).Methods("POST")
