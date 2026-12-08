@@ -11,6 +11,7 @@ import (
 	eventcleanup "membox-serv/src/event_cleanup"
 	networkutils "membox-serv/src/network_utils"
 	s3wrap "membox-serv/src/s3-wrap"
+	storagecron "membox-serv/src/storage_cron"
 	uploadreceipt "membox-serv/src/upload_receipt"
 	"membox-serv/src/utils"
 	"net/http"
@@ -265,6 +266,12 @@ func (ur upload_routes_typ) GuestUpload(w http.ResponseWriter, r *http.Request) 
 	err = dbscripts.Check_upload_limits(eventUID, claims.UserUID, len(reqData), totalBytes)
 	if err != nil {
 		stat_code = http.StatusForbidden
+		// Etkinligin limiti doldu: sahibe "limit doldu" maili (bir kez; storage_cron/limit_mail.go).
+		if errors.Is(err, dbscripts.ErrStorageLimitReached) {
+			storagecron.LimitReached(eventUID, "storage")
+		} else if errors.Is(err, dbscripts.ErrMediaLimitReached) {
+			storagecron.LimitReached(eventUID, "media")
+		}
 		if _, _, ok := uploadLimitError(err); !ok {
 			err = utils.Tag_err("gu2.1", err)
 		}

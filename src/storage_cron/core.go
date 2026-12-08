@@ -3,6 +3,7 @@
 //   - T-0  soft-delete (storage_until gectiginde deleted_at doldurulur)
 //   - export zip'lerini 3 gun sonra silme (saatlik, event_cleanup.ExportZipTTL)
 //   - copteki foto/videolari 14 gun sonra kalici silme (saatlik, event_cleanup.TrashTTL)
+//   - depolama / foto-video limiti %80 ve %100 mailleri (10 dakikada bir, limit_mail.go)
 //
 // Tasarim notlari:
 //   - RunOnce idempotent: storage_warning_mail_sent_at ve deleted_at flag'leri
@@ -72,6 +73,18 @@ func Init() {
 				fmt.Printf("[storage_cron] deleted %d trashed upload(s) older than %s\n", purged, eventcleanup.TrashTTL)
 			}
 			time.Sleep(time.Hour)
+		}
+	}()
+
+	// Limit mailleri (%80 / %100, sahibe): son yukleme alan etkinliklere LimitMailInterval'da bir bakilir.
+	go func() {
+		for {
+			if n, err := RunLimitMails(false); err != nil {
+				fmt.Printf("[limit_mail] run error: %v\n", err)
+			} else if n > 0 {
+				fmt.Printf("[limit_mail] %d limit mail(s) sent\n", n)
+			}
+			time.Sleep(LimitMailInterval)
 		}
 	}()
 
