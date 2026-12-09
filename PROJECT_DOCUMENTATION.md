@@ -155,7 +155,6 @@ Ana route grupları:
 - `/api/event/{eventPackedUid}/public-features`: Public feature bilgisi.
 - `/api/event/{eventPackedUid}/advertorial`: Advertorial alanı yönetimi.
 - `/api/event/{eventPackedUid}/stats`: Event istatistikleri.
-- `/api/event/{eventPackedUid}/extend-storage`: Storage uzatma hakkı.
 - `/api/admin/*`: Super admin ve order panel admin işlemleri.
 - `/api/np/settlements` ve `/api/np/warehouses`: Nova Poshta proxy endpoint'leri.
 - `/api/download`: S3 download proxy.
@@ -697,7 +696,6 @@ Main route groups:
 - `/api/event/{eventPackedUid}/public-features`: Public feature information.
 - `/api/event/{eventPackedUid}/advertorial`: Advertorial configuration.
 - `/api/event/{eventPackedUid}/stats`: Event statistics.
-- `/api/event/{eventPackedUid}/extend-storage`: Storage extension action.
 - `/api/admin/*`: Super admin and order panel APIs.
 - `/api/np/settlements` and `/api/np/warehouses`: Nova Poshta proxy endpoints.
 - `/api/download`: S3 download proxy.

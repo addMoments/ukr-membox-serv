@@ -993,18 +993,30 @@ func (rfrnc product_routes_typ) AdminUpdateProduct(w http.ResponseWriter, r *htt
 	}
 
 	// Yukleme limitleri (Excel madde 2.17). Uc alan da -1 ile sinirsiz yapilabilir.
+	// Misafir basina GB kesirli olabilir (Fatih 8 Aralik 2026: stadyumda kisi basi 1 GB cok, 0.1 / 0.2 GB);
+	// limits.go degeri zaten float okur. Digerleri tamsayi.
 	for _, f := range []struct {
-		field  string
-		option string
+		field    string
+		option   string
+		fraction bool
 	}{
-		{"storage_gb", "storage_gb"},
-		{"guest_media_count", "guest_media_count"},
-		{"guest_storage_gb", "guest_storage_gb"},
+		{"storage_gb", "storage_gb", false},
+		{"guest_media_count", "guest_media_count", false},
+		{"guest_storage_gb", "guest_storage_gb", true},
 		// Album ve collaborator siniri (Fatih 1 Aralik 2026; 30-package-limits.sql, limits.go).
-		{"album_count", "album_count"},
-		{"collaborator_count", "collaborator_count"},
+		{"album_count", "album_count", false},
+		{"collaborator_count", "collaborator_count", false},
 	} {
-		value, has, parseErr := getFirstIntField(req, f.field)
+		var value float64
+		var has bool
+		var parseErr error
+		if f.fraction {
+			value, has, parseErr = getFirstFloatField(req, f.field)
+		} else {
+			var n int
+			n, has, parseErr = getFirstIntField(req, f.field)
+			value = float64(n)
+		}
 		if !has {
 			continue
 		}
@@ -1013,12 +1025,16 @@ func (rfrnc product_routes_typ) AdminUpdateProduct(w http.ResponseWriter, r *htt
 			err = parseErr
 			return
 		}
-		if value < -1 {
+		if value != -1 && value < 0 {
 			stat_code = 400
-			err = errors.New(f.field + " must be >= -1")
+			err = errors.New(f.field + " must be -1 (unlimited) or >= 0")
 			return
 		}
-		options[f.option] = value
+		if f.fraction {
+			options[f.option] = value
+		} else {
+			options[f.option] = int(value)
+		}
 		optionsChanged = true
 	}
 

@@ -179,7 +179,6 @@ func main() {
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/advertorial-public", routes.AdvertorialRoutes.PublicGet).Methods("GET")
 	apiRoutes.HandleFunc("/event/{eventPackedUid}/stats", auth.AuthMiddleware(routes.EventRoutes.Stats, "auth")).Methods("GET")
 	// Storage uzatma: tek seferlik hak. Body'siz POST; iz kuralini handler yurutuyor.
-	apiRoutes.HandleFunc("/event/{eventPackedUid}/extend-storage", auth.AuthMiddleware(routes.EventRoutes.ExtendStorage, "auth")).Methods("POST")
 
 	// Paket yukseltme ve ek depolama (Excel 2.18): secenekler ve odeme. Odeme dogrulaninca
 	// Payment_cb yukseltmeyi uygular; admin yeniden uygulama ucu asagida (orders).

@@ -151,7 +151,6 @@ Main route groups:
 - `/api/event/{eventPackedUid}/public-features`: Public feature information.
 - `/api/event/{eventPackedUid}/advertorial`: Advertorial configuration.
 - `/api/event/{eventPackedUid}/stats`: Event statistics.
-- `/api/event/{eventPackedUid}/extend-storage`: Storage extension action.
 - `/api/admin/*`: Super admin and order panel APIs.
 - `/api/np/settlements` and `/api/np/warehouses`: Nova Poshta proxy endpoints.
 - `/api/download`: S3 download proxy.

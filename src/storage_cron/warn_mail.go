@@ -2,11 +2,13 @@ package storagecron
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"strings"
 	"time"
 
 	db "membox-serv/src/db_layer"
+	dbscripts "membox-serv/src/db_scripts"
 	"membox-serv/src/env"
 	sendemail "membox-serv/src/send_email"
 	"membox-serv/src/utils"
@@ -34,7 +36,7 @@ type warnCandidate struct {
 }
 
 // Free paket (7 gun, musteri 19 Kasim) T-14'te hemen ilk gun uyarilirdi; ona silmeden 2 gun once,
-// uzatma yerine yukseltme linkiyle gider (free'de uzatma yok, event.go ExtendStorage).
+// yukseltme linkiyle gider. Ucretsiz uzatma hic yok (Fatih 8 Aralik 2026).
 const freeWarnDays = 2
 
 // sendWarningMails, T-14 esiginde olan eventleri bulur ve host'lara uyari maili
@@ -173,7 +175,21 @@ func sendOneWarning(c warnCandidate) error {
 			})
 		}, nil)
 	}
-	eventURL := fmt.Sprintf("%s/event/%s?prompt=extend", frontendBaseURL(), packedUID)
+	// Ucretsiz "1 ay uzat" kalkti (Fatih 8 Aralik 2026). Etkinligin satilabilen bir yukseltmesi varsa (paket ya da
+	// ek galeri suresi) buton yukseltme sayfasina gider; ozel musteri paketlerinde yukseltme yok, etkinlik acilir.
+	_, upgradeOptions, err := dbscripts.Event_upgrade_options(c.UID)
+	if err != nil {
+		return utils.Tag_err("warn_upg", err)
+	}
+	buttonURL := fmt.Sprintf("%s/event/%s", frontendBaseURL(), packedUID)
+	buttonText := "Open your event"
+	keepLonger := "Please download the photos and videos you want to keep before this date."
+	if len(upgradeOptions) > 0 {
+		buttonURL += "/upgrade"
+		buttonText = "See upgrade options"
+		keepLonger = "To keep your event longer, you can upgrade it before this date. " +
+			"Or download the photos and videos you want to keep."
+	}
 
 	subject := "Your event will be deleted in 14 days"
 
@@ -182,12 +198,11 @@ func sendOneWarning(c warnCandidate) error {
 		sendemail.Write_html(w, "Your event storage is about to expire", []string{
 			fmt.Sprintf(
 				`Your event "%s" will be permanently deleted on <b>%s</b>. After this date, all photos, videos and content will be removed.`,
-				c.Name, expDate,
+				html.EscapeString(c.Name), expDate,
 			),
-			"You can extend the storage period by 30 days with one click. Note: this is a one-time, free extension.",
-			sendemail.Button(eventURL, "Extend by 1 month"),
-			"If the button doesn't work, copy and paste this link into your browser:<br>" + eventURL,
-			"If you do not extend, your event will be removed automatically.",
+			keepLonger,
+			sendemail.Button(buttonURL, buttonText),
+			"If the button doesn't work, copy and paste this link into your browser:<br>" + buttonURL,
 		})
 	}, nil)
 }
