@@ -309,11 +309,19 @@ func sendLimitMail(ev limitMailEvent, d limitMailDecision) error {
 		}
 	} else {
 		url := fmt.Sprintf("%s/event/%s", frontendBaseURL(), packedUID)
-		action = []string{
-			"You can upgrade your package or add more storage from your event page.",
-			sendemail.Button(url, "Open your event"),
-			"If the button doesn't work, copy and paste this link into your browser:<br>" + url,
+		// Ozel musteri paketlerinde yukseltme yok (Fatih 8 Aralik 2026): yukseltme cumlesi yalniz satilabilen
+		// bir yukseltme (paket, ek GB, ek sure) varsa yazilir, yoksa yalniz etkinligi acan dugme kalir.
+		_, upgradeOptions, upErr := dbscripts.Event_upgrade_options(ev.UID)
+		if upErr != nil {
+			return utils.Tag_err("lm_upg", upErr)
 		}
+		if len(upgradeOptions) > 0 {
+			action = append(action, "You can upgrade your package or add more storage from your event page.")
+		}
+		action = append(action,
+			sendemail.Button(url, "Open your event"),
+			"If the button doesn't work, copy and paste this link into your browser:<br>"+url,
+		)
 	}
 
 	return limitMailSend([]string{ev.OwnerMail}, subject, func(w io.WriteCloser) {
