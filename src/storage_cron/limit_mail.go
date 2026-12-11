@@ -251,45 +251,112 @@ func markLimitMailSent(eventUID string, d limitMailDecision) error {
 	return err
 }
 
-// formatGB: 20 -> "20 GB", 16.25 -> "16.3 GB".
-func formatGB(gb float64) string {
-	if gb == float64(int64(gb)) {
-		return fmt.Sprintf("%d GB", int64(gb))
-	}
-	return fmt.Sprintf("%.1f GB", gb)
+// Limit mailleri iki dilli (Fatih 8 Aralik 2026: "first Uk and then EN, so there wont be confusion"): konu
+// "UK / EN", govdede once Ukraynaca blok, ince cizgi, sonra Ingilizce blok. Ukraynaca ceviri bizim; Fatih
+// duzeltme gonderirse yalniz buradaki metinler degisir.
+type limitMailLang struct {
+	gb          string // "GB" / "ГБ"
+	of          string // "4 GB of 5 GB" / "4 ГБ з 5 ГБ"
+	media       string // "%d of %d photos and videos"
+	storage80   [3]string
+	storageFull [3]string
+	storageNear [3]string // reddedilen yukleme: son dosya sigmadi, kullanim %100'un altinda
+	media80     [3]string
+	mediaFull   [3]string
+	freeAction  string
+	freeButton  string
+	paidAction  string
+	paidButton  string
+	linkHint    string
 }
 
-func limitMailContent(ev limitMailEvent, d limitMailDecision) (subject string, header string, usage string) {
+// Her [3]string: konu, baslik, metin. Konu ve metinde %s etkinlik adi, metinde ikinci %s kullanim.
+var limitMailUK = limitMailLang{
+	gb:    "ГБ",
+	of:    "%s з %s",
+	media: "%d з %d фото та відео",
+	storage80: [3]string{`Ваша подія "%s" використала 80%% місця`, "Місце для Вашої події майже закінчилося",
+		`Ваша подія "%s" використала <b>%s</b> місця. Коли місце закінчиться, гості не зможуть завантажувати нові фото та відео.`},
+	storageFull: [3]string{`У Вашої події "%s" закінчилося місце`, "Місце для Вашої події закінчилося",
+		`Ваша подія "%s" досягла ліміту місця (<b>%s</b>). Гості більше не можуть завантажувати нові фото та відео.`},
+	storageNear: [3]string{`У Вашої події "%s" закінчилося місце`, "Місце для Вашої події закінчилося",
+		`Місце для Вашої події "%s" майже закінчилося (використано <b>%s</b>), і файл гостя вже не вмістився. Гості можуть не мати змоги завантажити більше фото чи відео.`},
+	media80: [3]string{`Ваша подія "%s" використала 80%% ліміту фото та відео`, "Ваша подія майже заповнена",
+		`У Вашій події "%s" вже <b>%s</b>. Коли ліміт буде досягнуто, гості не зможуть завантажувати нові фото та відео.`},
+	mediaFull: [3]string{`Ваша подія "%s" досягла ліміту фото та відео`, "Ваша подія заповнена",
+		`Ваша подія "%s" досягла ліміту (<b>%s</b>). Гості більше не можуть завантажувати нові фото та відео.`},
+	freeAction: "Покращте пакет, щоб і далі збирати фото та відео. Ваше посилання, QR-код і фото залишаться без змін.",
+	freeButton: "Покращити пакет",
+	paidAction: "Ви можете покращити пакет або додати місце на сторінці події.",
+	paidButton: "Відкрити подію",
+	linkHint:   "Якщо кнопка не працює, скопіюйте це посилання та вставте його в браузер:<br>",
+}
+
+var limitMailEN = limitMailLang{
+	gb:    "GB",
+	of:    "%s of %s",
+	media: "%d of %d photos and videos",
+	storage80: [3]string{`Your event "%s" has used 80%% of its storage`, "Your event storage is almost full",
+		`Your event "%s" has used <b>%s</b> of its storage. When it is full, guests won't be able to upload new photos or videos.`},
+	storageFull: [3]string{`Your event "%s" is out of storage`, "Your event storage is full",
+		`Your event "%s" has reached its storage limit (<b>%s</b>). Guests can no longer upload new photos or videos.`},
+	storageNear: [3]string{`Your event "%s" is out of storage`, "Your event storage is full",
+		`Your event "%s" is almost out of storage (<b>%s</b> used) and a guest's upload no longer fit. Guests may not be able to upload more photos or videos.`},
+	media80: [3]string{`Your event "%s" has used 80%% of its photo and video limit`, "Your event is almost full",
+		`Your event "%s" has <b>%s</b>. When the limit is reached, guests won't be able to upload new photos or videos.`},
+	mediaFull: [3]string{`Your event "%s" has reached its photo and video limit`, "Your event is full",
+		`Your event "%s" has reached its limit (<b>%s</b>). Guests can no longer upload new photos or videos.`},
+	freeAction: "Upgrade your package to keep collecting photos and videos. Your link, QR code and photos stay the same.",
+	freeButton: "Upgrade your package",
+	paidAction: "You can upgrade your package or add more storage from your event page.",
+	paidButton: "Open your event",
+	linkHint:   "If the button doesn't work, copy and paste this link into your browser:<br>",
+}
+
+// formatGB: 20 -> "20 GB", 16.25 -> "16.3 GB" (Ukraynaca "16,3 ГБ").
+func formatGB(gb float64, lang limitMailLang) string {
+	if gb == float64(int64(gb)) {
+		return fmt.Sprintf("%d %s", int64(gb), lang.gb)
+	}
+	n := fmt.Sprintf("%.1f", gb)
+	if lang.gb == limitMailUK.gb {
+		n = strings.Replace(n, ".", ",", 1)
+	}
+	return n + " " + lang.gb
+}
+
+// limitMailContent: bir dildeki konu, baslik ve kullanim metni.
+func limitMailContent(ev limitMailEvent, d limitMailDecision, lang limitMailLang) (subject string, header string, text string) {
 	name := html.EscapeString(ev.Name)
+	var tpl [3]string
+	var usage string
 	if d.Metric == limitMetricStorage {
 		used := float64(ev.StorageBytes) / bytesPerGB
 		if used > d.Limit {
 			used = d.Limit
 		}
-		usage = fmt.Sprintf("%s of %s", formatGB(used), formatGB(d.Limit))
-		if d.Level == limitLevelFull && used < d.Limit {
-			// Reddedilen yukleme: son dosya sigmadi ama kullanim tam %100 degil.
-			return fmt.Sprintf(`Your event "%s" is out of storage`, ev.Name), "Your event storage is full",
-				fmt.Sprintf(`Your event "%s" is almost out of storage (<b>%s</b> used) and a guest's upload no longer fit. Guests may not be able to upload more photos or videos.`, name, usage)
+		usage = fmt.Sprintf(lang.of, formatGB(used, lang), formatGB(d.Limit, lang))
+		switch {
+		case d.Level == limitLevelFull && used < d.Limit:
+			tpl = lang.storageNear
+		case d.Level == limitLevelFull:
+			tpl = lang.storageFull
+		default:
+			tpl = lang.storage80
 		}
+	} else {
+		usedMedia := ev.MediaUsed
+		if usedMedia > int64(d.Limit) {
+			usedMedia = int64(d.Limit)
+		}
+		usage = fmt.Sprintf(lang.media, usedMedia, int64(d.Limit))
 		if d.Level == limitLevelFull {
-			return fmt.Sprintf(`Your event "%s" is out of storage`, ev.Name), "Your event storage is full",
-				fmt.Sprintf(`Your event "%s" has reached its storage limit (<b>%s</b>). Guests can no longer upload new photos or videos.`, name, usage)
+			tpl = lang.mediaFull
+		} else {
+			tpl = lang.media80
 		}
-		return fmt.Sprintf(`Your event "%s" has used 80%% of its storage`, ev.Name), "Your event storage is almost full",
-			fmt.Sprintf(`Your event "%s" has used <b>%s</b> of its storage. When it is full, guests won't be able to upload new photos or videos.`, name, usage)
 	}
-	usedMedia := ev.MediaUsed
-	if usedMedia > int64(d.Limit) {
-		usedMedia = int64(d.Limit)
-	}
-	usage = fmt.Sprintf("%d of %d photos and videos", usedMedia, int64(d.Limit))
-	if d.Level == limitLevelFull {
-		return fmt.Sprintf(`Your event "%s" has reached its photo and video limit`, ev.Name), "Your event is full",
-			fmt.Sprintf(`Your event "%s" has reached its limit (<b>%s</b>). Guests can no longer upload new photos or videos.`, name, usage)
-	}
-	return fmt.Sprintf(`Your event "%s" has used 80%% of its photo and video limit`, ev.Name), "Your event is almost full",
-		fmt.Sprintf(`Your event "%s" has <b>%s</b>. When the limit is reached, guests won't be able to upload new photos or videos.`, name, usage)
+	return fmt.Sprintf(tpl[0], ev.Name), tpl[1], fmt.Sprintf(tpl[2], name, usage)
 }
 
 func sendLimitMail(ev limitMailEvent, d limitMailDecision) error {
@@ -297,35 +364,47 @@ func sendLimitMail(ev limitMailEvent, d limitMailDecision) error {
 	if err != nil {
 		return utils.Tag_err("lm_pack", err)
 	}
-	subject, header, usage := limitMailContent(ev, d)
 
-	var action []string
+	url := fmt.Sprintf("%s/event/%s", frontendBaseURL(), packedUID)
+	upgradeLine := false
 	if ev.IsFree {
-		url := fmt.Sprintf("%s/event/%s/upgrade", frontendBaseURL(), packedUID)
-		action = []string{
-			"Upgrade your package to keep collecting photos and videos. Your link, QR code and photos stay the same.",
-			sendemail.Button(url, "Upgrade your package"),
-			"If the button doesn't work, copy and paste this link into your browser:<br>" + url,
-		}
+		url += "/upgrade"
 	} else {
-		url := fmt.Sprintf("%s/event/%s", frontendBaseURL(), packedUID)
 		// Ozel musteri paketlerinde yukseltme yok (Fatih 8 Aralik 2026): yukseltme cumlesi yalniz satilabilen
 		// bir yukseltme (paket, ek GB, ek sure) varsa yazilir, yoksa yalniz etkinligi acan dugme kalir.
 		_, upgradeOptions, upErr := dbscripts.Event_upgrade_options(ev.UID)
 		if upErr != nil {
 			return utils.Tag_err("lm_upg", upErr)
 		}
-		if len(upgradeOptions) > 0 {
-			action = append(action, "You can upgrade your package or add more storage from your event page.")
-		}
-		action = append(action,
-			sendemail.Button(url, "Open your event"),
-			"If the button doesn't work, copy and paste this link into your browser:<br>"+url,
-		)
+		upgradeLine = len(upgradeOptions) > 0
 	}
 
-	return limitMailSend([]string{ev.OwnerMail}, subject, func(w io.WriteCloser) {
-		sendemail.Write_html(w, header, append([]string{usage}, action...))
+	block := func(lang limitMailLang) (subject string, header string, paragraphs []string) {
+		subject, header, text := limitMailContent(ev, d, lang)
+		paragraphs = []string{text}
+		if ev.IsFree {
+			paragraphs = append(paragraphs, lang.freeAction, sendemail.Button(url, lang.freeButton))
+		} else {
+			if upgradeLine {
+				paragraphs = append(paragraphs, lang.paidAction)
+			}
+			paragraphs = append(paragraphs, sendemail.Button(url, lang.paidButton))
+		}
+		paragraphs = append(paragraphs, lang.linkHint+url)
+		return subject, header, paragraphs
+	}
+	subjectUK, headerUK, bodyUK := block(limitMailUK)
+	subjectEN, headerEN, bodyEN := block(limitMailEN)
+
+	// Sablonun tek basligi Ukraynaca; Ingilizce baslik cizginin altinda ayni boyda yazilir.
+	// Baslik ilk Ingilizce paragrafla ayni parcada: araya "<br><br>" girip bosluk Ukraynaca bloktan buyuk olmasin.
+	bodyEN[0] = `<hr style="border:none;border-top:1px solid #e3e3e3;margin:8px 0 28px;">` +
+		`<div style="font-size:24px;line-height:28px;font-weight:500;color:#212529;margin-bottom:20px;">` + headerEN + `</div>` +
+		bodyEN[0]
+	body := append(bodyUK, bodyEN...)
+
+	return limitMailSend([]string{ev.OwnerMail}, subjectUK+" / "+subjectEN, func(w io.WriteCloser) {
+		sendemail.Write_html(w, headerUK, body)
 	})
 }
 
