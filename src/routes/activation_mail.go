@@ -44,35 +44,44 @@ func activationSignupURL(packedPurchaseUID, email string) (string, error) {
 //
 //	mailin ikinci gonderimde farkli gorunmesi istenmez.
 func sendActivationMail(email, signupURL, cartUID string) error {
-	content := []string{
+	contentUK := []string{
+		"Ваше замовлення підтверджено. Натисніть кнопку нижче, щоб створити акаунт і відкрити свою подію.",
+		sendemail.Button(signupURL, "Створити акаунт"),
+		sendemail.LinkHintUK(signupURL),
+	}
+	contentEN := []string{
 		"Your order has been confirmed. Click the button below to set up your account and access your event.",
 		sendemail.Button(signupURL, "Set Up My Account"),
-		"If the button doesn't work, copy and paste this link into your browser:<br>" + signupURL,
+		sendemail.LinkHintEN(signupURL),
 	}
-	if note := purchaseMailNote(cartUID); note != "" {
-		content = append(content, note)
+	noteUK, noteEN := purchaseMailNote(cartUID)
+	if noteUK != "" {
+		contentUK = append(contentUK, noteUK)
 	}
-	return sendemail.Info_mail.SendAndKeepCopy([]string{email}, "Add Moments Payment Confirmation", func(w io.WriteCloser) {
-		sendemail.Write_html(w, "Thank you for your payment!", content)
+	if noteEN != "" {
+		contentEN = append(contentEN, noteEN)
+	}
+	return sendemail.Info_mail.SendAndKeepCopy([]string{email}, "Підтвердження оплати Add Moments / Add Moments Payment Confirmation", func(w io.WriteCloser) {
+		sendemail.Write_html_uk_en(w, "Дякуємо за оплату!", contentUK, "Thank you for your payment!", contentEN)
 	}, nil)
 }
 
 var mailNoteURL = regexp.MustCompile(`https?://[^\s<]+`)
 
-// Ne: Sepetteki core paketin satin alma maili notunu HTML olarak dondurur ("" = not yok).
-// Nasil: products.options.purchase_mail_note (31-purchase-mail-note.sql); metin kacirilir,
+// Ne: Sepetteki core paketin satin alma maili notunu iki dilde HTML olarak dondurur ("" = not yok).
+// Nasil: products.options.purchase_mail_note (31, Ukraynaca) ve purchase_mail_note_en (37); metin kacirilir,
 //
 //	icindeki adresler tiklanir link olur, satir sonlari <br>.
 //
 // Neden: Fatih 2 Aralik: Canva tasarim linki Classic, Premium, 3 okul paketi ve Hero alicilarina
 //
 //	gitsin, Free ve Mini'ye gitmesin. Paket listesi kodda degil veride; hata maili engellemez.
-func purchaseMailNote(cartUID string) string {
+func purchaseMailNote(cartUID string) (noteUK string, noteEN string) {
 	if cartUID == "" {
-		return ""
+		return "", ""
 	}
 	sb := sqlbuilder.NewSelectBuilder()
-	sb.Select("COALESCE(p.options->>'purchase_mail_note', '')").
+	sb.Select("COALESCE(p.options->>'purchase_mail_note', '')", "COALESCE(p.options->>'purchase_mail_note_en', '')").
 		From("cart_items ci").
 		Join("products p", "p.uid = ci.product_uid").
 		Where(
@@ -84,12 +93,12 @@ func purchaseMailNote(cartUID string) string {
 	rows, err := db.Query_all(sb)
 	if err != nil {
 		fmt.Println("[activation.mail] note lookup error (non-fatal):", err)
-		return ""
+		return "", ""
 	}
 	if len(rows) == 0 {
-		return ""
+		return "", ""
 	}
-	return mailNoteHTML(string(rows[0][0]))
+	return mailNoteHTML(string(rows[0][0])), mailNoteHTML(string(rows[0][1]))
 }
 
 func mailNoteHTML(note string) string {
@@ -131,6 +140,7 @@ func sendUpgradeMail(purchaseUID string) error {
 		"COALESCE(pu.event_uid::text, '')",
 		"COALESCE(t.display_name_en, t.id)",
 		"t.options->>'purchase_mail_note'",
+		"COALESCE(t.options->>'purchase_mail_note_en', '')",
 	).
 		From("purchases pu").
 		Join("cart_items ci", "ci.cart_uid = pu.cart_uid").
@@ -152,6 +162,7 @@ func sendUpgradeMail(purchaseUID string) error {
 		return nil
 	}
 	email, eventUID, packageName, note := string(rows[0][0]), string(rows[0][1]), string(rows[0][2]), mailNoteHTML(string(rows[0][3]))
+	noteEN := mailNoteHTML(string(rows[0][4]))
 	if email == "" || eventUID == "" || note == "" {
 		return nil
 	}
@@ -163,12 +174,21 @@ func sendUpgradeMail(purchaseUID string) error {
 	packageName = displayPackageName(packageName)
 
 	fmt.Printf("[upgrade.mail] purchase=%s to=%s package=%s\n", purchaseUID, email, packageName)
-	return sendemail.Info_mail.SendAndKeepCopy([]string{email}, "Add Moments Upgrade Confirmation", func(w io.WriteCloser) {
-		sendemail.Write_html(w, "Thank you for your upgrade!", []string{
-			"Your event has been upgraded to <b>" + html.EscapeString(packageName) + "</b>. Click the button below to open your event.",
-			sendemail.Button(eventURL, "Open My Event"),
-			note,
-		})
+	safeName := html.EscapeString(packageName)
+	contentUK := []string{
+		"Вашу подію переведено на пакет <b>" + safeName + "</b>. Натисніть кнопку нижче, щоб відкрити подію.",
+		sendemail.Button(eventURL, "Відкрити подію"),
+		note,
+	}
+	contentEN := []string{
+		"Your event has been upgraded to <b>" + safeName + "</b>. Click the button below to open your event.",
+		sendemail.Button(eventURL, "Open My Event"),
+	}
+	if noteEN != "" {
+		contentEN = append(contentEN, noteEN)
+	}
+	return sendemail.Info_mail.SendAndKeepCopy([]string{email}, "Підтвердження покращення пакета Add Moments / Add Moments Upgrade Confirmation", func(w io.WriteCloser) {
+		sendemail.Write_html_uk_en(w, "Дякуємо за покращення пакета!", contentUK, "Thank you for your upgrade!", contentEN)
 	}, nil)
 }
 

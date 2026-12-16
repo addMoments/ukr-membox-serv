@@ -75,19 +75,26 @@ func (rfrnc password_reset_routes_typ) Request(w http.ResponseWriter, r *http.Re
 	go func() {
 		// Gonderilenler'deki kopyada link yok (madde 2.2): mail gittigi gorulsun ama kutuya erisen
 		// biri o linkle musterinin hesabina giremesin.
-		mailErr := sendemail.Info_mail.SendAndKeepRedactedCopy([]string{req.Email}, "Reset your Add Moments password", func(w io.WriteCloser) {
-			sendemail.Write_html(w, "Reset your password", []string{
-				"We received a request to reset your password. Click the button below to choose a new one. This link expires in 60 minutes.",
+		const introUK = "Ми отримали запит на зміну Вашого пароля. Натисніть кнопку нижче, щоб створити новий. Посилання дійсне 60 хвилин."
+		const introEN = "We received a request to reset your password. Click the button below to choose a new one. This link expires in 60 minutes."
+		const ignoreUK = "Якщо Ви не надсилали цей запит, просто проігноруйте цей лист. Ваш пароль не зміниться."
+		const ignoreEN = "If you didn't request this, you can safely ignore this email. Your password won't change."
+		const teamNote = "<i>[Copy for the Add Moments team: the reset link is removed from this copy for security. The customer received a working link that expires in 60 minutes.]</i>"
+		mailErr := sendemail.Info_mail.SendAndKeepRedactedCopy([]string{req.Email}, "Зміна пароля Add Moments / Reset your Add Moments password", func(w io.WriteCloser) {
+			sendemail.Write_html_uk_en(w, "Зміна пароля", []string{
+				introUK,
+				sendemail.Button(resetLink, "Змінити пароль"),
+				ignoreUK,
+				sendemail.LinkHintUK(resetLink),
+			}, "Reset your password", []string{
+				introEN,
 				sendemail.Button(resetLink, "Reset Password"),
-				"If you didn't request this, you can safely ignore this email. Your password won't change.",
-				"If the button doesn't work, copy and paste this link into your browser:<br>" + resetLink,
+				ignoreEN,
+				sendemail.LinkHintEN(resetLink),
 			})
 		}, func(w io.WriteCloser) {
-			sendemail.Write_html(w, "Reset your password", []string{
-				"We received a request to reset your password. Click the button below to choose a new one. This link expires in 60 minutes.",
-				"<i>[Copy for the Add Moments team: the reset link is removed from this copy for security. The customer received a working link that expires in 60 minutes.]</i>",
-				"If you didn't request this, you can safely ignore this email. Your password won't change.",
-			})
+			sendemail.Write_html_uk_en(w, "Зміна пароля", []string{introUK, teamNote, ignoreUK},
+				"Reset your password", []string{introEN, teamNote, ignoreEN})
 		}, nil)
 		if mailErr != nil {
 			fmt.Printf("[password_reset] ERROR: failed to send reset email to=%s err=%v\n", req.Email, mailErr)

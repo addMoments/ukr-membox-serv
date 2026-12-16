@@ -330,11 +330,15 @@ func (cr collaborator_routes_typ) New(w http.ResponseWriter, r *http.Request) {
 	fmt.Printf("[collab.New] sending invite email to=%s link=%s\n", req.Email, signupLink)
 
 	// Kopya noreply Gonderilenler'e de duser (madde 2.2): davet ulasmazsa destek linki oradan iletebilir.
-	mailErr := sendemail.Info_mail.SendAndKeepCopy([]string{req.Email}, "Add Moments Collaborator Invitation", func(w io.WriteCloser) {
-		sendemail.Write_html(w, "You've been invited!", []string{
+	mailErr := sendemail.Info_mail.SendAndKeepCopy([]string{req.Email}, "Запрошення до події в Add Moments / Add Moments Collaborator Invitation", func(w io.WriteCloser) {
+		sendemail.Write_html_uk_en(w, "Вас запрошено!", []string{
+			"Вас запросили стати співорганізатором події в Add Moments. Натисніть кнопку нижче, щоб створити акаунт.",
+			sendemail.Button(signupLink, "Прийняти запрошення"),
+			sendemail.LinkHintUK(signupLink),
+		}, "You've been invited!", []string{
 			"You have been invited to collaborate on an event on Add Moments. Click the button below to create your account.",
 			sendemail.Button(signupLink, "Accept Invitation"),
-			"If the button doesn't work, copy and paste this link into your browser:<br>" + signupLink,
+			sendemail.LinkHintEN(signupLink),
 		})
 	}, nil)
 

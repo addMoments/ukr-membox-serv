@@ -396,15 +396,8 @@ func sendLimitMail(ev limitMailEvent, d limitMailDecision) error {
 	subjectUK, headerUK, bodyUK := block(limitMailUK)
 	subjectEN, headerEN, bodyEN := block(limitMailEN)
 
-	// Sablonun tek basligi Ukraynaca; Ingilizce baslik cizginin altinda ayni boyda yazilir.
-	// Baslik ilk Ingilizce paragrafla ayni parcada: araya "<br><br>" girip bosluk Ukraynaca bloktan buyuk olmasin.
-	bodyEN[0] = `<hr style="border:none;border-top:1px solid #e3e3e3;margin:8px 0 28px;">` +
-		`<div style="font-size:24px;line-height:28px;font-weight:500;color:#212529;margin-bottom:20px;">` + headerEN + `</div>` +
-		bodyEN[0]
-	body := append(bodyUK, bodyEN...)
-
 	return limitMailSend([]string{ev.OwnerMail}, subjectUK+" / "+subjectEN, func(w io.WriteCloser) {
-		sendemail.Write_html(w, headerUK, body)
+		sendemail.Write_html_uk_en(w, headerUK, bodyUK, headerEN, bodyEN)
 	})
 }
 

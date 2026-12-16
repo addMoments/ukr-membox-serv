@@ -19,6 +19,33 @@ func Write_html(w io.Writer, header string, content []string) {
 	mail_template(header, content, w)
 }
 
+// Ne: Iki dilli mail: once Ukraynaca blok, ince cizgi, sonra Ingilizce blok.
+// Nasil: Sablonun tek basligi Ukraynaca; Ingilizce baslik cizginin altinda ayni boyda yazilir. Baslik ilk
+//
+//	Ingilizce paragrafla ayni parcada: araya "<br><br>" girip bosluk Ukraynaca bloktan buyuk olmasin.
+//
+// Neden: Fatih 8 Aralik 2026 "first Uk and then EN, so there wont be confusion" (limit mailleri), 15 Aralik
+//
+//	"we can apply same approach" (giden tum mailler). Konu satirini cagiran "UK / EN" kurar.
+func Write_html_uk_en(w io.Writer, headerUK string, contentUK []string, headerEN string, contentEN []string) {
+	en := append([]string{}, contentEN...)
+	if len(en) == 0 {
+		en = []string{""}
+	}
+	en[0] = `<hr style="border:none;border-top:1px solid #e3e3e3;margin:8px 0 28px;">` +
+		`<div style="font-size:24px;line-height:28px;font-weight:500;color:#212529;margin-bottom:20px;">` + headerEN + `</div>` +
+		en[0]
+	Write_html(w, headerUK, append(append([]string{}, contentUK...), en...))
+}
+
+// "Dugme calismiyorsa" satiri, iki dilde ayni bicimde.
+func LinkHintUK(url string) string {
+	return "Якщо кнопка не працює, скопіюйте це посилання та вставте його в браузер:<br>" + url
+}
+func LinkHintEN(url string) string {
+	return "If the button doesn't work, copy and paste this link into your browser:<br>" + url
+}
+
 func mail_template(
 	header string,
 	content []string,
@@ -26,7 +53,7 @@ func mail_template(
 
 ) error {
 	tmpl := template.Must(template.New("mail_template").Parse(`<!DOCTYPE html>
-<html lang="en">
+<html lang="uk">
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
@@ -44,7 +71,7 @@ func mail_template(
 								<!-- Head -->
                                 <table width="100%" border="0" cellpadding="0" cellspacing="0" style="padding-top: 20px;">
                                     <tr>
-                                        <td class="content-padding" style="text-align: left; font-size: 24px; line-height: 20px; font-family: Poppins, sans-serif; color: #212529; padding: 0 20px; font-weight: 500;">
+                                        <td class="content-padding" style="text-align: left; font-size: 24px; line-height: 28px; font-family: Poppins, sans-serif; color: #212529; padding: 0 20px; font-weight: 500;">
                                             {{.Header}}
                                         </td>
                                     </tr>

@@ -159,21 +159,25 @@ func sendOneWarning(c warnCandidate) error {
 
 	expDate := c.StorageUntil.UTC().Format("2006-01-02")
 
+	name := html.EscapeString(c.Name)
+
 	if c.IsFree {
 		upgradeURL := fmt.Sprintf("%s/event/%s/upgrade", frontendBaseURL(), packedUID)
-		subject := fmt.Sprintf("Your free event will be deleted in %d days", freeWarnDays)
-		return sendemail.Info_mail.SendAndKeepCopy(c.AdminMails, subject, func(w io.WriteCloser) {
-			sendemail.Write_html(w, "Your free event is about to expire", []string{
-				fmt.Sprintf(
-					`Your free event "%s" will be permanently deleted on <b>%s</b>. After this date, all photos, videos and content will be removed.`,
-					c.Name, expDate,
-				),
-				fmt.Sprintf("You can upgrade it until <b>%s</b>. Your link, QR code and photos stay the same.",
-					c.StorageUntil.Add(-time.Second).UTC().Format("2006-01-02")),
+		lastDay := c.StorageUntil.Add(-time.Second).UTC().Format("2006-01-02")
+		subject := fmt.Sprintf("Вашу безкоштовну подію буде видалено через %d дні / Your free event will be deleted in %d days", freeWarnDays, freeWarnDays)
+		return warnMailSend(c.AdminMails, subject, func(w io.WriteCloser) {
+			sendemail.Write_html_uk_en(w, "Термін дії Вашої безкоштовної події закінчується", []string{
+				fmt.Sprintf(`Вашу безкоштовну подію "%s" буде остаточно видалено <b>%s</b>. Після цієї дати всі фото, відео та інші матеріали буде видалено.`, name, expDate),
+				fmt.Sprintf("Ви можете покращити пакет до <b>%s</b> включно. Ваше посилання, QR-код і фото залишаться без змін.", lastDay),
+				sendemail.Button(upgradeURL, "Покращити пакет"),
+				sendemail.LinkHintUK(upgradeURL),
+			}, "Your free event is about to expire", []string{
+				fmt.Sprintf(`Your free event "%s" will be permanently deleted on <b>%s</b>. After this date, all photos, videos and content will be removed.`, name, expDate),
+				fmt.Sprintf("You can upgrade it until <b>%s</b>. Your link, QR code and photos stay the same.", lastDay),
 				sendemail.Button(upgradeURL, "Upgrade your package"),
-				"If the button doesn't work, copy and paste this link into your browser:<br>" + upgradeURL,
+				sendemail.LinkHintEN(upgradeURL),
 			})
-		}, nil)
+		})
 	}
 	// Ucretsiz "1 ay uzat" kalkti (Fatih 8 Aralik 2026). Etkinligin satilabilen bir yukseltmesi varsa (paket ya da
 	// ek galeri suresi) buton yukseltme sayfasina gider; ozel musteri paketlerinde yukseltme yok, etkinlik acilir.
@@ -182,29 +186,36 @@ func sendOneWarning(c warnCandidate) error {
 		return utils.Tag_err("warn_upg", err)
 	}
 	buttonURL := fmt.Sprintf("%s/event/%s", frontendBaseURL(), packedUID)
-	buttonText := "Open your event"
-	keepLonger := "Please download the photos and videos you want to keep before this date."
+	buttonUK, buttonEN := "Відкрити подію", "Open your event"
+	keepUK := "Будь ласка, завантажте фото та відео, які хочете зберегти, до цієї дати."
+	keepEN := "Please download the photos and videos you want to keep before this date."
 	if len(upgradeOptions) > 0 {
 		buttonURL += "/upgrade"
-		buttonText = "See upgrade options"
-		keepLonger = "To keep your event longer, you can upgrade it before this date. " +
+		buttonUK, buttonEN = "Переглянути варіанти", "See upgrade options"
+		keepUK = "Щоб зберегти подію довше, покращте пакет до цієї дати. Або завантажте фото та відео, які хочете зберегти."
+		keepEN = "To keep your event longer, you can upgrade it before this date. " +
 			"Or download the photos and videos you want to keep."
 	}
 
-	subject := "Your event will be deleted in 14 days"
-
-	// Kopya noreply Gonderilenler'e de duser (madde 2.2).
-	return sendemail.Info_mail.SendAndKeepCopy(c.AdminMails, subject, func(w io.WriteCloser) {
-		sendemail.Write_html(w, "Your event storage is about to expire", []string{
-			fmt.Sprintf(
-				`Your event "%s" will be permanently deleted on <b>%s</b>. After this date, all photos, videos and content will be removed.`,
-				html.EscapeString(c.Name), expDate,
-			),
-			keepLonger,
-			sendemail.Button(buttonURL, buttonText),
-			"If the button doesn't work, copy and paste this link into your browser:<br>" + buttonURL,
+	subject := "Вашу подію буде видалено через 14 днів / Your event will be deleted in 14 days"
+	return warnMailSend(c.AdminMails, subject, func(w io.WriteCloser) {
+		sendemail.Write_html_uk_en(w, "Термін зберігання Вашої події закінчується", []string{
+			fmt.Sprintf(`Вашу подію "%s" буде остаточно видалено <b>%s</b>. Після цієї дати всі фото, відео та інші матеріали буде видалено.`, name, expDate),
+			keepUK,
+			sendemail.Button(buttonURL, buttonUK),
+			sendemail.LinkHintUK(buttonURL),
+		}, "Your event storage is about to expire", []string{
+			fmt.Sprintf(`Your event "%s" will be permanently deleted on <b>%s</b>. After this date, all photos, videos and content will be removed.`, name, expDate),
+			keepEN,
+			sendemail.Button(buttonURL, buttonEN),
+			sendemail.LinkHintEN(buttonURL),
 		})
-	}, nil)
+	})
+}
+
+// warnMailSend: gonderim (testte yakalanabilsin diye degisken). Kopya noreply Gonderilenler'e de duser (madde 2.2).
+var warnMailSend = func(to []string, subject string, write func(io.WriteCloser)) error {
+	return sendemail.Info_mail.SendAndKeepCopy(to, subject, write, nil)
 }
 
 func markWarnSent(eventUID string) error {
